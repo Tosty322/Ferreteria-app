@@ -1,0 +1,23 @@
+# Datos exportados y bases de datos locales
+*.csv
+*.xlsx
+*.xls
+*.sql
+*.db
+*.sqlite*
+
+# Secretos y credenciales
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Python y entornos virtuales
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Sistema
+.DS_Store
+Thumbs.db
