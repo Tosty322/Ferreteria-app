@@ -1495,6 +1495,8 @@ def vista_asistente_ia(conn):
                                 st.session_state["boleta_proveedor_ia"] = {
                                     "id": res_boleta.get("proveedor_id") if isinstance(res_boleta, dict) else None,
                                     "nombre": res_boleta.get("proveedor_detectado", "") if isinstance(res_boleta, dict) else "",
+                                    "telefono": res_boleta.get("proveedor_telefono", "") if isinstance(res_boleta, dict) else "",
+                                    "direccion": res_boleta.get("proveedor_direccion", "") if isinstance(res_boleta, dict) else "",
                                 }
                                 st.session_state["boleta_scan_id"] = st.session_state.get("boleta_scan_id", 0) + 1
                                 st.session_state["boleta_preview_bytes"] = file_bytes if mime_type.startswith("image/") else None
@@ -1546,21 +1548,81 @@ def vista_asistente_ia(conn):
         prov_ia_meta = st.session_state.get("boleta_proveedor_ia") or {}
         prov_id_ia = prov_ia_meta.get("id")
         prov_nom_ia = str(prov_ia_meta.get("nombre", "") or "").strip()
+        prov_tel_ia = str(prov_ia_meta.get("telefono", "") or "").strip()
+        prov_dir_ia = str(prov_ia_meta.get("direccion", "") or "").strip()
 
         lista_opts_prov = ["-- Sin proveedor --"] + list(proveedores_dict.keys())
         idx_prov_def = 0
         if prov_id_ia in prov_nombre_por_id:
             idx_prov_def = lista_opts_prov.index(prov_nombre_por_id[prov_id_ia])
 
-        prov_sel_nombre = st.selectbox(
-            "🤝 Proveedor de esta boleta (se vinculará a los productos nuevos):",
-            lista_opts_prov,
-            index=idx_prov_def,
-            key=f"boleta_prov_{scan_id}",
-        )
-        if prov_nom_ia:
-            st.caption(f"🧾 Proveedor leído en la boleta: **{prov_nom_ia}**")
-        prov_boleta_id = int(proveedores_dict[prov_sel_nombre]) if prov_sel_nombre in proveedores_dict else None
+        with st.container(border=True):
+            st.markdown("#### 🤝 Proveedor de esta boleta")
+            if prov_id_ia in prov_nombre_por_id:
+                st.caption(f"🟢 Proveedor detectado y encontrado en tu lista: **{prov_nombre_por_id[prov_id_ia]}**")
+                idx_modo_prov = 0
+            elif prov_nom_ia:
+                st.info(
+                    f"🧾 Proveedor detectado en la boleta: **{prov_nom_ia}** (aún no figura en tu lista). "
+                    "Puedes registrarlo aquí mismo o elegir uno existente."
+                )
+                idx_modo_prov = 1
+            else:
+                idx_modo_prov = 0
+
+            modo_prov = st.radio(
+                "Proveedor de la boleta",
+                ["📋 Usar proveedor existente / Sin proveedor", "➕ Registrar proveedor nuevo"],
+                index=idx_modo_prov,
+                horizontal=True,
+                label_visibility="collapsed",
+                key=f"boleta_modo_prov_{scan_id}",
+            )
+
+            crear_prov_nuevo = False
+            prov_boleta_id = None
+            nuevo_prov_nombre = ""
+            nuevo_prov_tel = ""
+            nuevo_prov_contacto = ""
+            nuevo_prov_dir = ""
+
+            if modo_prov == "📋 Usar proveedor existente / Sin proveedor":
+                prov_sel_nombre = st.selectbox(
+                    "Selecciona proveedor (se vinculará a los productos de esta boleta):",
+                    lista_opts_prov,
+                    index=idx_prov_def,
+                    key=f"boleta_prov_{scan_id}",
+                )
+                prov_boleta_id = int(proveedores_dict[prov_sel_nombre]) if prov_sel_nombre in proveedores_dict else None
+            else:
+                crear_prov_nuevo = True
+                col_np_p1, col_np_p2 = st.columns([2, 1])
+                with col_np_p1:
+                    nuevo_prov_nombre = st.text_input(
+                        "Nombre / Empresa del Proveedor *",
+                        value=prov_nom_ia,
+                        key=f"boleta_np_nom_{scan_id}",
+                    )
+                with col_np_p2:
+                    nuevo_prov_tel = st.text_input(
+                        "Teléfono / Celular (opcional)",
+                        value=prov_tel_ia,
+                        key=f"boleta_np_tel_{scan_id}",
+                    )
+                with st.expander("⚙️ Más datos del proveedor (Contacto, Dirección)", expanded=False):
+                    col_np_p3, col_np_p4 = st.columns(2)
+                    with col_np_p3:
+                        nuevo_prov_contacto = st.text_input(
+                            "Persona de Contacto (opcional)",
+                            value="",
+                            key=f"boleta_np_cont_{scan_id}",
+                        )
+                    with col_np_p4:
+                        nuevo_prov_dir = st.text_input(
+                            "Dirección (opcional)",
+                            value=prov_dir_ia,
+                            key=f"boleta_np_dir_{scan_id}",
+                        )
 
         n_altos = sum(
             1 for it in items_ia if it.get("producto_id") in opcion_por_id and it.get("confianza") == "alta"
@@ -1824,6 +1886,15 @@ def vista_asistente_ia(conn):
         with col_b1:
             if st.button("✅ Confirmar Cambios y Actualizar Inventario", type="primary", disabled=len(filas_confirmar) == 0):
                 errores_validacion = []
+                if crear_prov_nuevo:
+                    nom_p_nuevo = nuevo_prov_nombre.strip()
+                    if not nom_p_nuevo:
+                        errores_validacion.append("Ingresa el nombre del nuevo proveedor o cambia a '📋 Usar proveedor existente / Sin proveedor'.")
+                    elif nom_p_nuevo.lower() in {k.strip().lower() for k in proveedores_dict.keys()}:
+                        errores_validacion.append(
+                            f"El proveedor '{nom_p_nuevo}' ya está registrado. Selecciónalo en '📋 Usar proveedor existente / Sin proveedor' o usa otro nombre."
+                        )
+
                 codigos_lote_vistos = set()
                 for f in filas_confirmar:
                     if not f["es_nuevo"]:
@@ -1851,7 +1922,28 @@ def vista_asistente_ia(conn):
                         fecha_ahora = obtener_hora_peru().strftime("%Y-%m-%d %H:%M:%S")
                         creados = 0
                         actualizados = 0
+                        prov_creado_nombre = ""
                         with conn.session as s:
+                            prov_id_final = prov_boleta_id
+                            if crear_prov_nuevo:
+                                res_prov = s.execute(
+                                    text(
+                                        """
+                                        INSERT INTO proveedores (nombre, contacto, telefono, direccion)
+                                        VALUES (:nombre, :contacto, :telefono, :direccion)
+                                        RETURNING id
+                                        """
+                                    ),
+                                    dict(
+                                        nombre=nuevo_prov_nombre.strip(),
+                                        contacto=nuevo_prov_contacto.strip(),
+                                        telefono=nuevo_prov_tel.strip(),
+                                        direccion=nuevo_prov_dir.strip(),
+                                    ),
+                                )
+                                prov_id_final = int(res_prov.fetchone()[0])
+                                prov_creado_nombre = nuevo_prov_nombre.strip()
+
                             for fila in filas_confirmar:
                                 costo_total_fila = fila["cantidad"] * fila["precio_compra"]
                                 if fila["es_nuevo"]:
@@ -1872,11 +1964,11 @@ def vista_asistente_ia(conn):
                                             stock_ideal=fila["stock_ideal"],
                                             precio_venta=fila["precio_venta"],
                                             precio_compra=fila["precio_compra"],
-                                            prov_id=prov_boleta_id,
+                                            prov_id=prov_id_final,
                                         ),
                                     )
                                     nuevo_pid = int(res_np.fetchone()[0])
-                                    if prov_boleta_id is not None:
+                                    if prov_id_final is not None:
                                         s.execute(
                                             text(
                                                 """
@@ -1886,7 +1978,7 @@ def vista_asistente_ia(conn):
                                             ),
                                             dict(
                                                 p_id=nuevo_pid,
-                                                prov_id=prov_boleta_id,
+                                                prov_id=prov_id_final,
                                                 p_c=fila["precio_compra"],
                                             ),
                                         )
@@ -1908,13 +2000,15 @@ def vista_asistente_ia(conn):
                                     )
                                     creados += 1
                                 else:
+                                    pid_int = int(fila["producto_id"])
                                     row_actual = s.execute(
-                                        text("SELECT stock, precio_compra, precio_venta FROM productos WHERE id = :p_id"),
-                                        dict(p_id=int(fila["producto_id"])),
+                                        text("SELECT stock, precio_compra, precio_venta, proveedor_id FROM productos WHERE id = :p_id"),
+                                        dict(p_id=pid_int),
                                     ).fetchone()
                                     s_act = float(row_actual[0]) if row_actual and row_actual[0] is not None else 0.0
                                     c_act = float(row_actual[1]) if row_actual and row_actual[1] is not None else 0.0
                                     v_act = float(row_actual[2]) if row_actual and row_actual[2] is not None else 0.0
+                                    prov_act_prod = row_actual[3] if row_actual and len(row_actual) > 3 else None
                                     nuevo_stock = s_act + fila["cantidad"]
 
                                     s.execute(
@@ -1925,7 +2019,7 @@ def vista_asistente_ia(conn):
                                             """
                                         ),
                                         dict(
-                                            p_id=int(fila["producto_id"]),
+                                            p_id=pid_int,
                                             cant=fila["cantidad"],
                                             p_c_ant=c_act,
                                             p_c_nue=fila["precio_compra"],
@@ -1947,9 +2041,40 @@ def vista_asistente_ia(conn):
                                             n_stock=nuevo_stock,
                                             n_p_compra=fila["precio_compra"],
                                             n_p_venta=fila["precio_venta"],
-                                            p_id=int(fila["producto_id"]),
+                                            p_id=pid_int,
                                         ),
                                     )
+                                    if prov_id_final is not None:
+                                        row_pp = s.execute(
+                                            text("SELECT id FROM producto_proveedores WHERE producto_id = :p_id AND proveedor_id = :prov_id"),
+                                            dict(p_id=pid_int, prov_id=prov_id_final),
+                                        ).fetchone()
+                                        if row_pp:
+                                            s.execute(
+                                                text("UPDATE producto_proveedores SET precio_compra = :p_c WHERE id = :pp_id"),
+                                                dict(p_c=fila["precio_compra"], pp_id=int(row_pp[0])),
+                                            )
+                                        else:
+                                            es_princ = 1 if prov_act_prod is None else 0
+                                            if prov_act_prod is None:
+                                                s.execute(
+                                                    text("UPDATE productos SET proveedor_id = :prov_id WHERE id = :p_id"),
+                                                    dict(prov_id=prov_id_final, p_id=pid_int),
+                                                )
+                                            s.execute(
+                                                text(
+                                                    """
+                                                    INSERT INTO producto_proveedores (producto_id, proveedor_id, precio_compra, es_principal)
+                                                    VALUES (:p_id, :prov_id, :p_c, :es_p)
+                                                    """
+                                                ),
+                                                dict(
+                                                    p_id=pid_int,
+                                                    prov_id=prov_id_final,
+                                                    p_c=fila["precio_compra"],
+                                                    es_p=es_princ,
+                                                ),
+                                            )
                                     if fila["precio_venta"] != v_act:
                                         s.execute(
                                             text(
@@ -1959,7 +2084,7 @@ def vista_asistente_ia(conn):
                                                 """
                                             ),
                                             dict(
-                                                p_id=int(fila["producto_id"]),
+                                                p_id=pid_int,
                                                 v_ant=v_act,
                                                 v_nue=fila["precio_venta"],
                                                 f_h=fecha_ahora,
@@ -1971,9 +2096,12 @@ def vista_asistente_ia(conn):
                         st.session_state.pop("boleta_items_ia", None)
                         st.session_state.pop("boleta_proveedor_ia", None)
                         st.session_state.pop("boleta_preview_bytes", None)
-                        st.session_state["boleta_success_msg"] = (
+                        msg_ok = (
                             f"🎉 ¡Boleta procesada con éxito! Productos actualizados: {actualizados} | Productos nuevos creados: {creados} | Costo total: {fmt_soles(total_boleta_estimado)}"
                         )
+                        if prov_creado_nombre:
+                            msg_ok += f" | Proveedor nuevo creado: {prov_creado_nombre}"
+                        st.session_state["boleta_success_msg"] = msg_ok
                         st.rerun()
                     except Exception as e:
                         st.error(f"❌ Error al guardar la boleta: {e}")

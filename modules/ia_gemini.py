@@ -210,6 +210,8 @@ Reglas estrictas:
 1. Devuelve SOLO un JSON válido con esta estructura exacta:
 {{
   "proveedor_detectado": "Nombre o razón social visible en el encabezado de la boleta, o vacío",
+  "proveedor_telefono": "Teléfono o celular visible en el encabezado de la boleta, o vacío",
+  "proveedor_direccion": "Dirección visible en el encabezado de la boleta, o vacío",
   "proveedor_id": 12,
   "items": [
     {{
@@ -257,6 +259,8 @@ Reglas estrictas:
     raw_items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
     proveedor_detectado = str(data.get("proveedor_detectado", "") or "").strip() if isinstance(data, dict) else ""
+    proveedor_telefono = str(data.get("proveedor_telefono", "") or "").strip() if isinstance(data, dict) else ""
+    proveedor_direccion = str(data.get("proveedor_direccion", "") or "").strip() if isinstance(data, dict) else ""
     proveedor_id = data.get("proveedor_id") if isinstance(data, dict) else None
     try:
         proveedor_id = int(proveedor_id) if proveedor_id is not None else None
@@ -326,6 +330,8 @@ Reglas estrictas:
 
     return {
         "proveedor_detectado": proveedor_detectado,
+        "proveedor_telefono": proveedor_telefono,
+        "proveedor_direccion": proveedor_direccion,
         "proveedor_id": proveedor_id,
         "items": items_limpios,
     }
