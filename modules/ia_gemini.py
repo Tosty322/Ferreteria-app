@@ -2,6 +2,7 @@ from datetime import timedelta
 import json
 import math
 import re
+import time
 
 import pandas as pd
 
@@ -29,6 +30,75 @@ def obtener_gemini_api_key():
     except Exception:
         pass
     return ""
+
+
+MODELOS_GEMINI_FALLBACK = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+)
+
+
+def _es_error_auth_gemini(exc: Exception) -> bool:
+    msg = str(exc or "").upper()
+    return any(
+        tok in msg
+        for tok in ("API_KEY_INVALID", "INVALID_ARGUMENT: API KEY", "PERMISSION_DENIED", "UNAUTHENTICATED", "401", "403")
+    )
+
+
+def _es_error_reintentable_gemini(exc: Exception) -> bool:
+    msg = str(exc or "").upper()
+    return any(
+        tok in msg
+        for tok in (
+            "503",
+            "429",
+            "500",
+            "504",
+            "UNAVAILABLE",
+            "RESOURCE_EXHAUSTED",
+            "OVERLOADED",
+            "HIGH DEMAND",
+            "TEMPORARILY",
+            "DEADLINE_EXCEEDED",
+            "NOT_FOUND",
+            "404",
+        )
+    )
+
+
+def _generar_contenido_gemini(client, modelo, contents, config):
+    """Llama a Gemini con reintento breve y fallback automático entre modelos ante 503/429."""
+    modelos_intentar = []
+    for m in (modelo, *MODELOS_GEMINI_FALLBACK):
+        if m and m not in modelos_intentar:
+            modelos_intentar.append(m)
+
+    ultimo_err = None
+    for idx, mod in enumerate(modelos_intentar):
+        intentos_mod = 2 if idx == 0 else 1
+        for intento in range(intentos_mod):
+            try:
+                return client.models.generate_content(
+                    model=mod,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                ultimo_err = exc
+                if _es_error_auth_gemini(exc) or not _es_error_reintentable_gemini(exc):
+                    raise
+                if intento + 1 < intentos_mod:
+                    time.sleep(0.8)
+                else:
+                    time.sleep(0.3)
+
+    raise RuntimeError(
+        f"Los servidores de Google Gemini están saturados temporalmente tras probar {', '.join(modelos_intentar)}. "
+        f"Intenta nuevamente en unos segundos. (Detalle: {ultimo_err})"
+    ) from ultimo_err
 
 
 def analizar_boleta_con_gemini(archivo_bytes, mime_type, df_catalogo, api_key, modelo="gemini-3.5-flash-lite"):
@@ -71,13 +141,14 @@ Reglas estrictas:
 """
 
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=modelo,
-        contents=[
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        [
             types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type),
             prompt,
         ],
-        config=types.GenerateContentConfig(
+        types.GenerateContentConfig(
             response_mime_type="application/json",
             temperature=0.1,
         ),
@@ -213,10 +284,11 @@ Estructura obligatoria del informe (en español, conciso, usando listas y tablas
 """
 
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=modelo,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.3),
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        prompt,
+        types.GenerateContentConfig(temperature=0.3),
     )
     return (response.text or "").strip()
 
@@ -305,10 +377,11 @@ REGLAS ESTRICTAS:
     client = genai.Client(api_key=api_key)
     if usar_busqueda_web:
         try:
-            response = client.models.generate_content(
-                model=modelo,
-                contents=prompt,
-                config=types.GenerateContentConfig(
+            response = _generar_contenido_gemini(
+                client,
+                modelo,
+                prompt,
+                types.GenerateContentConfig(
                     tools=[types.Tool(google_search=types.GoogleSearch())],
                     temperature=0.3,
                 ),
@@ -336,10 +409,11 @@ REGLAS ESTRICTAS:
         except Exception:
             pass
 
-    response = client.models.generate_content(
-        model=modelo,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.3),
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        prompt,
+        types.GenerateContentConfig(temperature=0.3),
     )
     return (response.text or "").strip(), [], False
 
@@ -418,10 +492,11 @@ REGLAS ESTRICTAS:
         contents.append(prompt + f"\nTEXTO DEL USUARIO:\n{texto_dictado}")
 
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=modelo,
-        contents=contents,
-        config=types.GenerateContentConfig(
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        contents,
+        types.GenerateContentConfig(
             response_mime_type="application/json",
             temperature=0.1,
         ),
@@ -821,10 +896,11 @@ REGLAS SEGÚN tipo_accion:
         contents.append(prompt + f"\nINSTRUCCIÓN ESCRITA POR EL USUARIO:\n{texto_usuario}")
 
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=modelo,
-        contents=contents,
-        config=types.GenerateContentConfig(
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        contents,
+        types.GenerateContentConfig(
             response_mime_type="application/json",
             temperature=0.1,
         ),
@@ -1229,25 +1305,16 @@ REGLAS ESTRICTAS:
 """
 
     client = genai.Client(api_key=api_key)
-    modelos_intentar = [modelo] + [m for m in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite") if m != modelo]
-    response = None
-    ultimo_err = None
-    for mod in modelos_intentar:
-        try:
-            response = client.models.generate_content(
-                model=mod,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.15,
-                    max_output_tokens=8192,
-                ),
-            )
-            break
-        except Exception as exc:
-            ultimo_err = exc
-    if response is None:
-        raise ultimo_err
+    response = _generar_contenido_gemini(
+        client,
+        modelo,
+        prompt,
+        types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.15,
+            max_output_tokens=8192,
+        ),
+    )
 
     raw_text = (response.text or "").strip()
     if raw_text.startswith("```"):
