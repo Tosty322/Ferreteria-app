@@ -1,3 +1,4 @@
+import math
 import re
 
 import pandas as pd
@@ -8,6 +9,7 @@ from modules.db_helpers import (
     _limpiar_proveedor_nombre,
     asegurar_tabla_consultas,
     asegurar_tabla_lista_final,
+    asegurar_tabla_producto_proveedores,
     guardar_items_en_lista_final,
     obtener_mapa_proveedores_producto,
 )
@@ -1298,6 +1300,48 @@ def vista_consultas_y_listas(conn):
                         st.rerun()
 
 
+_STOPWORDS_CODIGO = {
+    "de", "del", "la", "las", "el", "los", "para", "por", "con", "sin", "en", "y", "x", "un", "una",
+}
+
+
+def _sugerir_precio_venta_boleta(costo: float, margen_pct: float = 30.0) -> float:
+    """Sugiere precio de venta aplicando margen y redondeo práctico de mostrador."""
+    if costo <= 0:
+        return 0.0
+    raw = float(costo) * (1.0 + float(margen_pct) / 100.0)
+    if raw >= 2.0:
+        redondeado = math.ceil(raw * 2.0) / 2.0
+    else:
+        redondeado = math.ceil(raw * 10.0) / 10.0
+    return max(round(redondeado, 2), round(float(costo), 2))
+
+
+def _generar_codigo_unico_boleta(nombre: str, codigos_ocupados_lower: set, fallback_idx: int = 1) -> str:
+    """Genera un código interno legible y garantiza que no exista en BD ni en la misma boleta."""
+    palabras = [
+        p for p in normalizar_texto(nombre).split() if p and p not in _STOPWORDS_CODIGO
+    ]
+    if not palabras:
+        palabras = [p for p in normalizar_texto(nombre).split() if p]
+
+    partes = []
+    for p in palabras[:3]:
+        partes.append(p[:4] if len(partes) == 0 else p[:3])
+
+    base = "-".join(partes) if partes else f"prod-{fallback_idx}"
+    base = base[:16].strip("-") or f"prod-{fallback_idx}"
+    base = base[0].upper() + base[1:]
+
+    cand = base
+    suf = 2
+    while cand.lower() in codigos_ocupados_lower:
+        cand = f"{base[:12]}-{suf}"
+        suf += 1
+    codigos_ocupados_lower.add(cand.lower())
+    return cand
+
+
 def vista_asistente_ia(conn):
     st.header("🎙️ Asistente IA (Voz, Consultas y Boletas de Compra)")
     st.caption("Habla por micrófono, escribe consultas o instrucciones, o sube/toma foto a tus boletas de compra. **Siempre verás qué cambiará para confirmar antes de guardar.**")
@@ -1438,14 +1482,32 @@ def vista_asistente_ia(conn):
                                 "SELECT id, codigo_interno, nombre, unidad_medida, stock, precio_compra, precio_venta FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%' ORDER BY nombre",
                                 ttl=0,
                             )
-                            items_extraidos = analizar_boleta_con_gemini(
-                                file_bytes, mime_type, df_cat_scan, api_key_voz, modelo=modelo_voz
+                            df_provs_scan = conn.query(
+                                "SELECT id, nombre FROM proveedores ORDER BY nombre ASC",
+                                ttl=0,
+                            )
+                            res_boleta = analizar_boleta_con_gemini(
+                                file_bytes,
+                                mime_type,
+                                df_cat_scan,
+                                api_key_voz,
+                                modelo=modelo_voz,
+                                df_proveedores=df_provs_scan,
+                            )
+                            items_extraidos = (
+                                res_boleta.get("items", [])
+                                if isinstance(res_boleta, dict)
+                                else (res_boleta or [])
                             )
                             if not items_extraidos:
                                 st.warning("Gemini no detectó líneas de productos en esta imagen. Prueba con una foto más nítida.")
                             else:
                                 st.session_state.pop("voz_resultado", None)
                                 st.session_state["boleta_items_ia"] = items_extraidos
+                                st.session_state["boleta_proveedor_ia"] = {
+                                    "id": res_boleta.get("proveedor_id") if isinstance(res_boleta, dict) else None,
+                                    "nombre": res_boleta.get("proveedor_detectado", "") if isinstance(res_boleta, dict) else "",
+                                }
                                 st.session_state["boleta_scan_id"] = st.session_state.get("boleta_scan_id", 0) + 1
                                 st.session_state["boleta_preview_bytes"] = file_bytes if mime_type.startswith("image/") else None
                                 st.rerun()
@@ -1457,7 +1519,7 @@ def vista_asistente_ia(conn):
     if items_ia:
         st.divider()
         st.subheader(f"🧾 Revisión de Boleta Detectada ({len(items_ia)} ítems)")
-        st.write("Ajusta si es necesario y revisa abajo el **Resumen de cambios** antes de confirmar.")
+        st.write("Revisa cada línea, cambia a **🆕 Crear producto nuevo** cuando haga falta y confirma abajo en **un solo clic**.")
 
         if st.session_state.get("boleta_preview_bytes"):
             with st.expander("🖼️ Ver imagen de la boleta mientras revisas", expanded=False):
@@ -1467,8 +1529,20 @@ def vista_asistente_ia(conn):
             "SELECT id, codigo_interno, nombre, categoria, unidad_medida, stock, precio_compra, precio_venta FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%' ORDER BY nombre",
             ttl=0,
         )
+        df_todos_codigos = conn.query("SELECT codigo_interno FROM productos", ttl=0)
+        codigos_existentes_lower = {
+            str(c).strip().lower()
+            for c in (df_todos_codigos["codigo_interno"].tolist() if not df_todos_codigos.empty else [])
+            if str(c).strip()
+        }
+        codigos_reservados_lower = set(codigos_existentes_lower)
+
+        df_provs = conn.query("SELECT id, nombre FROM proveedores ORDER BY nombre ASC", ttl=0)
+        proveedores_dict = dict(zip(df_provs["nombre"], df_provs["id"])) if not df_provs.empty else {}
+        prov_nombre_por_id = {int(pid): pnom for pnom, pid in proveedores_dict.items()}
+
         productos_by_id = {}
-        opciones_productos = ["➕ Crear como producto nuevo"]
+        opciones_existentes = []
         id_por_opcion = {}
         opcion_por_id = {}
         if not df_catalogo.empty:
@@ -1476,11 +1550,48 @@ def vista_asistente_ia(conn):
                 pid = int(row["id"])
                 productos_by_id[pid] = row
                 etiqueta = f"{row['nombre']} [{row['unidad_medida']}] (Cod: {row['codigo_interno']} | Stock: {fmt_cant(row['stock'])})"
-                opciones_productos.append(etiqueta)
+                opciones_existentes.append(etiqueta)
                 id_por_opcion[etiqueta] = pid
                 opcion_por_id[pid] = etiqueta
 
         scan_id = st.session_state.get("boleta_scan_id", 0)
+        prov_ia_meta = st.session_state.get("boleta_proveedor_ia") or {}
+        prov_id_ia = prov_ia_meta.get("id")
+        prov_nom_ia = str(prov_ia_meta.get("nombre", "") or "").strip()
+
+        lista_opts_prov = ["-- Sin proveedor --"] + list(proveedores_dict.keys())
+        idx_prov_def = 0
+        if prov_id_ia in prov_nombre_por_id:
+            idx_prov_def = lista_opts_prov.index(prov_nombre_por_id[prov_id_ia])
+
+        col_cfg1, col_cfg2 = st.columns([2, 1])
+        with col_cfg1:
+            prov_sel_nombre = st.selectbox(
+                "🤝 Proveedor de esta boleta (se vinculará a los productos nuevos):",
+                lista_opts_prov,
+                index=idx_prov_def,
+                key=f"boleta_prov_{scan_id}",
+            )
+            if prov_nom_ia:
+                st.caption(f"🧾 Proveedor leído en la boleta: **{prov_nom_ia}**")
+        with col_cfg2:
+            margen_pct = st.selectbox(
+                "💹 Margen sugerido (nuevos):",
+                [30, 35, 40, 50],
+                index=0,
+                format_func=lambda m: f"+{m}%",
+                key=f"boleta_margen_{scan_id}",
+            )
+        prov_boleta_id = int(proveedores_dict[prov_sel_nombre]) if prov_sel_nombre in proveedores_dict else None
+
+        n_altos = sum(
+            1 for it in items_ia if it.get("producto_id") in opcion_por_id and it.get("confianza") == "alta"
+        )
+        n_nuevos_o_rev = len(items_ia) - n_altos
+        st.caption(
+            f"📌 Resumen rápido: **{n_altos}** con coincidencia alta  |  **{n_nuevos_o_rev}** con poca coincidencia o nuevos"
+        )
+
         unidades_disponibles = ["Unidad", "Docena", "Metro", "Kilo", "Litro", "Caja"]
         filas_confirmar = []
         resumen_cambios_boleta = []
@@ -1488,7 +1599,7 @@ def vista_asistente_ia(conn):
 
         for i, item in enumerate(items_ia):
             conf = item.get("confianza", "media")
-            badge = "🟢 Alta" if conf == "alta" else ("🟡 Media" if conf == "media" else "🔴 Revisar")
+            badge = "🟢 Alta" if conf == "alta" else ("🟡 Media" if conf == "media" else "🔴 Nueva / Revisar")
 
             with st.container(border=True):
                 col_h1, col_h2 = st.columns([4, 1])
@@ -1508,16 +1619,41 @@ def vista_asistente_ia(conn):
                     continue
 
                 pid_sugerido = item.get("producto_id")
-                idx_defecto = opciones_productos.index(opcion_por_id[pid_sugerido]) if pid_sugerido in opcion_por_id else 0
+                tiene_match_valido = pid_sugerido in opcion_por_id
 
-                opcion_sel = st.selectbox(
-                    "Producto en tu inventario:",
-                    opciones_productos,
-                    index=idx_defecto,
-                    key=f"ia_prod_{scan_id}_{i}",
-                )
+                if not opciones_existentes:
+                    modo_item = "🆕 Crear producto nuevo"
+                    st.caption("ℹ️ Tu catálogo activo está vacío; se registrará como producto nuevo.")
+                else:
+                    if conf == "media" and tiene_match_valido:
+                        st.info(
+                            f"🟡 Poca coincidencia segura: se parece a **{productos_by_id[pid_sugerido]['nombre']}**. "
+                            "Si es otro producto distinto, cambia a **🆕 Crear producto nuevo**."
+                        )
+                    elif conf == "baja" and tiene_match_valido:
+                        st.caption(
+                            f"🔴 Coincidencia baja (más parecido: **{productos_by_id[pid_sugerido]['nombre']}**). "
+                            "Preseleccionado para crear como nuevo; cambia a **🔄 Asociar a existente** si es el mismo."
+                        )
 
-                if opcion_sel != "➕ Crear como producto nuevo":
+                    idx_modo_def = 1 if (not tiene_match_valido or conf == "baja") else 0
+                    modo_item = st.radio(
+                        "Acción para este ítem",
+                        ["🔄 Asociar a existente", "🆕 Crear producto nuevo"],
+                        index=idx_modo_def,
+                        horizontal=True,
+                        label_visibility="collapsed",
+                        key=f"ia_modo_{scan_id}_{i}",
+                    )
+
+                if modo_item == "🔄 Asociar a existente":
+                    idx_prod_def = opciones_existentes.index(opcion_por_id[pid_sugerido]) if tiene_match_valido else 0
+                    opcion_sel = st.selectbox(
+                        "Producto en tu inventario:",
+                        opciones_existentes,
+                        index=idx_prod_def,
+                        key=f"ia_prod_{scan_id}_{i}",
+                    )
                     pid_sel = id_por_opcion[opcion_sel]
                     p_row = productos_by_id[pid_sel]
                     u_med = p_row["unidad_medida"]
@@ -1584,29 +1720,93 @@ def vista_asistente_ia(conn):
                         }
                     )
                 else:
-                    st.info("🆕 Se creará este producto nuevo en tu inventario y se registrará su compra.")
-                    col_np1, col_np2, col_np3 = st.columns(3)
-                    with col_np1:
-                        cod_sug = re.sub(r"[^A-Za-z0-9]+", "-", item["descripcion_boleta"].upper()).strip("-")[:12] or f"NEW-{i + 1}"
-                        nuevo_cod = st.text_input("Código Interno", value=cod_sug, key=f"ia_ncod_{scan_id}_{i}")
-                        nueva_cat = st.selectbox("Categoría", CATEGORIAS_DISPONIBLES, key=f"ia_ncat_{scan_id}_{i}")
-                    with col_np2:
-                        nuevo_nom = st.text_input("Nombre del Producto", value=item["descripcion_boleta"], key=f"ia_nnom_{scan_id}_{i}")
-                        nueva_uni = st.selectbox("Unidad de Medida", unidades_disponibles, key=f"ia_nuni_{scan_id}_{i}")
-                    with col_np3:
-                        nuevo_sideal = st.number_input("Stock Ideal", min_value=0.0, value=10.0, step=1.0, format="%.2f", key=f"ia_nsi_{scan_id}_{i}")
-                        cant_final = st.number_input("Cantidad comprada", min_value=0.00001, value=max(float(item["cantidad"]), 0.00001), step=1.0, format="%.5f", key=f"ia_ncant_{scan_id}_{i}")
+                    nom_sug = str(item.get("nombre_sugerido") or item["descripcion_boleta"]).strip()
+                    cat_sug = (
+                        item.get("categoria_sugerida")
+                        if item.get("categoria_sugerida") in CATEGORIAS_DISPONIBLES
+                        else "Otros"
+                    )
+                    uni_sug = (
+                        item.get("unidad_sugerida")
+                        if item.get("unidad_sugerida") in unidades_disponibles
+                        else "Unidad"
+                    )
+                    cod_sug = _generar_codigo_unico_boleta(nom_sug, codigos_reservados_lower, i + 1)
+                    sideal_sug = float(max(math.ceil(float(item["cantidad"])), 10))
+                    p_venta_sug = _sugerir_precio_venta_boleta(float(item["precio_compra_unitario"]), margen_pct)
 
-                    col_np4, col_np5 = st.columns(2)
+                    col_np1, col_np2, col_np3, col_np4 = st.columns([2.5, 1, 1, 1])
+                    with col_np1:
+                        nuevo_nom = st.text_input(
+                            "Nombre del producto",
+                            value=nom_sug,
+                            key=f"ia_nnom_{scan_id}_{i}",
+                        )
+                    with col_np2:
+                        cant_final = st.number_input(
+                            "Cantidad",
+                            min_value=0.00001,
+                            value=max(float(item["cantidad"]), 0.00001),
+                            step=1.0,
+                            format="%.5f",
+                            key=f"ia_ncant_{scan_id}_{i}",
+                        )
+                    with col_np3:
+                        p_compra_final = st.number_input(
+                            "Costo (S/)",
+                            min_value=0.0,
+                            value=max(float(item["precio_compra_unitario"]), 0.0),
+                            step=0.10,
+                            format="%.2f",
+                            key=f"ia_npc_{scan_id}_{i}",
+                        )
                     with col_np4:
-                        p_compra_final = st.number_input("Precio Compra / Costo (S/)", min_value=0.0, value=max(float(item["precio_compra_unitario"]), 0.0), step=0.10, format="%.2f", key=f"ia_npc_{scan_id}_{i}")
-                    with col_np5:
-                        p_venta_sug = round(float(item["precio_compra_unitario"]) * 1.3, 2) if float(item["precio_compra_unitario"]) > 0 else 0.0
-                        p_venta_final = st.number_input("Precio Venta (S/)", min_value=0.0, value=max(p_venta_sug, 0.0), step=0.10, format="%.2f", key=f"ia_npv_{scan_id}_{i}")
+                        p_venta_final = st.number_input(
+                            "Venta (S/)",
+                            min_value=0.0,
+                            value=max(p_venta_sug, 0.0),
+                            step=0.10,
+                            format="%.2f",
+                            key=f"ia_npv_{scan_id}_{i}_{margen_pct}",
+                        )
+
+                    with st.expander("⚙️ Detalles (Código, Categoría, Unidad, Stock Ideal)", expanded=False):
+                        col_det1, col_det2, col_det3, col_det4 = st.columns(4)
+                        with col_det1:
+                            nuevo_cod = st.text_input(
+                                "Código Interno",
+                                value=cod_sug,
+                                key=f"ia_ncod_{scan_id}_{i}",
+                            )
+                        with col_det2:
+                            nueva_cat = st.selectbox(
+                                "Categoría",
+                                CATEGORIAS_DISPONIBLES,
+                                index=CATEGORIAS_DISPONIBLES.index(cat_sug),
+                                key=f"ia_ncat_{scan_id}_{i}",
+                            )
+                        with col_det3:
+                            nueva_uni = st.selectbox(
+                                "Unidad",
+                                unidades_disponibles,
+                                index=unidades_disponibles.index(uni_sug),
+                                key=f"ia_nuni_{scan_id}_{i}",
+                            )
+                        with col_det4:
+                            nuevo_sideal = st.number_input(
+                                "Stock Ideal",
+                                min_value=0.0,
+                                value=sideal_sug,
+                                step=1.0,
+                                format="%.2f",
+                                key=f"ia_nsi_{scan_id}_{i}",
+                            )
 
                     subtotal_item = cant_final * p_compra_final
                     total_boleta_estimado += subtotal_item
-                    st.caption(f"💵 Subtotal ítem nuevo: **{fmt_soles(subtotal_item)}**")
+                    st.caption(
+                        f"🏷️ Cód: **{nuevo_cod.strip()}** | 📂 **{nueva_cat}** | 📏 **{nueva_uni}** | 🎯 Ideal: **{fmt_cant(nuevo_sideal)}** | 💵 Subtotal: **{fmt_soles(subtotal_item)}**"
+                    )
 
                     filas_confirmar.append(
                         {
@@ -1646,16 +1846,31 @@ def vista_asistente_ia(conn):
         col_b1, col_b2 = st.columns(2)
         with col_b1:
             if st.button("✅ Confirmar Cambios y Actualizar Inventario", type="primary", disabled=len(filas_confirmar) == 0):
-                errores_validacion = [
-                    f"El ítem nuevo '{f['nombre'] or '(sin nombre)'}' necesita código y nombre."
-                    for f in filas_confirmar
-                    if f["es_nuevo"] and (not f["codigo_interno"] or not f["nombre"])
-                ]
+                errores_validacion = []
+                codigos_lote_vistos = set()
+                for f in filas_confirmar:
+                    if not f["es_nuevo"]:
+                        continue
+                    nom_lbl = f["nombre"] or "(sin nombre)"
+                    cod_val = f["codigo_interno"]
+                    if not cod_val or not f["nombre"]:
+                        errores_validacion.append(f"El ítem nuevo '{nom_lbl}' necesita código y nombre.")
+                    if float(f["precio_venta"]) <= 0:
+                        errores_validacion.append(f"El producto nuevo '{nom_lbl}' necesita un Precio de Venta mayor a S/ 0.00.")
+                    if cod_val:
+                        cod_l = cod_val.lower()
+                        if cod_l in codigos_existentes_lower:
+                            errores_validacion.append(f"El código '{cod_val}' de '{nom_lbl}' ya existe en el inventario. Cámbialo en ⚙️ Detalles.")
+                        elif cod_l in codigos_lote_vistos:
+                            errores_validacion.append(f"El código '{cod_val}' está repetido entre dos productos nuevos de esta boleta.")
+                        codigos_lote_vistos.add(cod_l)
+
                 if errores_validacion:
                     for err in errores_validacion:
                         st.warning(f"⚠️ {err}")
                 else:
                     try:
+                        asegurar_tabla_producto_proveedores(conn)
                         fecha_ahora = obtener_hora_peru().strftime("%Y-%m-%d %H:%M:%S")
                         creados = 0
                         actualizados = 0
@@ -1667,7 +1882,7 @@ def vista_asistente_ia(conn):
                                         text(
                                             """
                                             INSERT INTO productos (codigo_interno, nombre, categoria, unidad_medida, stock, stock_ideal, precio_venta, precio_compra, proveedor_id)
-                                            VALUES (:codigo, :nombre, :categoria, :unidad, :stock, :stock_ideal, :precio_venta, :precio_compra, NULL)
+                                            VALUES (:codigo, :nombre, :categoria, :unidad, :stock, :stock_ideal, :precio_venta, :precio_compra, :prov_id)
                                             RETURNING id
                                             """
                                         ),
@@ -1680,9 +1895,24 @@ def vista_asistente_ia(conn):
                                             stock_ideal=fila["stock_ideal"],
                                             precio_venta=fila["precio_venta"],
                                             precio_compra=fila["precio_compra"],
+                                            prov_id=prov_boleta_id,
                                         ),
                                     )
                                     nuevo_pid = int(res_np.fetchone()[0])
+                                    if prov_boleta_id is not None:
+                                        s.execute(
+                                            text(
+                                                """
+                                                INSERT INTO producto_proveedores (producto_id, proveedor_id, precio_compra, es_principal)
+                                                VALUES (:p_id, :prov_id, :p_c, 1)
+                                                """
+                                            ),
+                                            dict(
+                                                p_id=nuevo_pid,
+                                                prov_id=prov_boleta_id,
+                                                p_c=fila["precio_compra"],
+                                            ),
+                                        )
                                     s.execute(
                                         text(
                                             """
@@ -1762,6 +1992,7 @@ def vista_asistente_ia(conn):
                             s.commit()
 
                         st.session_state.pop("boleta_items_ia", None)
+                        st.session_state.pop("boleta_proveedor_ia", None)
                         st.session_state.pop("boleta_preview_bytes", None)
                         st.session_state["boleta_success_msg"] = (
                             f"🎉 ¡Boleta procesada con éxito! Productos actualizados: {actualizados} | Productos nuevos creados: {creados} | Costo total: {fmt_soles(total_boleta_estimado)}"
@@ -1772,6 +2003,7 @@ def vista_asistente_ia(conn):
         with col_b2:
             if st.button("❌ Cancelar y Descartar Boleta", key=f"boleta_cancel_{scan_id}"):
                 st.session_state.pop("boleta_items_ia", None)
+                st.session_state.pop("boleta_proveedor_ia", None)
                 st.session_state.pop("boleta_preview_bytes", None)
                 st.rerun()
 

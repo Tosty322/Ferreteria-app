@@ -101,7 +101,73 @@ def _generar_contenido_gemini(client, modelo, contents, config):
     ) from ultimo_err
 
 
-def analizar_boleta_con_gemini(archivo_bytes, mime_type, df_catalogo, api_key, modelo="gemini-3.5-flash-lite"):
+def _normalizar_unidad_boleta(valor: str) -> str:
+    v = normalizar_texto(valor)
+    if not v:
+        return "Unidad"
+    mapa = {
+        "unidad": "Unidad",
+        "und": "Unidad",
+        "unid": "Unidad",
+        "unidades": "Unidad",
+        "pza": "Unidad",
+        "pz": "Unidad",
+        "pieza": "Unidad",
+        "piezas": "Unidad",
+        "u": "Unidad",
+        "docena": "Docena",
+        "docenas": "Docena",
+        "doc": "Docena",
+        "metro": "Metro",
+        "metros": "Metro",
+        "m": "Metro",
+        "mt": "Metro",
+        "mts": "Metro",
+        "kilo": "Kilo",
+        "kilos": "Kilo",
+        "kg": "Kilo",
+        "kilogramo": "Kilo",
+        "kilogramos": "Kilo",
+        "litro": "Litro",
+        "litros": "Litro",
+        "l": "Litro",
+        "lt": "Litro",
+        "lts": "Litro",
+        "caja": "Caja",
+        "cajas": "Caja",
+        "cja": "Caja",
+        "cj": "Caja",
+    }
+    if v in mapa:
+        return mapa[v]
+    for tok in v.split():
+        if tok in mapa:
+            return mapa[tok]
+    return "Unidad"
+
+
+def _normalizar_categoria_boleta(valor: str) -> str:
+    v = normalizar_texto(valor)
+    if not v:
+        return "Otros"
+    for cat in CATEGORIAS_DISPONIBLES:
+        if normalizar_texto(cat) == v:
+            return cat
+    for cat in CATEGORIAS_DISPONIBLES:
+        cat_n = normalizar_texto(cat)
+        if cat_n and (cat_n in v or v in cat_n):
+            return cat
+    return "Otros"
+
+
+def analizar_boleta_con_gemini(
+    archivo_bytes,
+    mime_type,
+    df_catalogo,
+    api_key,
+    modelo="gemini-3.5-flash-lite",
+    df_proveedores=None,
+):
     from google import genai
     from google.genai import types
 
@@ -113,18 +179,44 @@ def analizar_boleta_con_gemini(archivo_bytes, mime_type, df_catalogo, api_key, m
             )
     catalogo_texto = "\n".join(lineas_catalogo) if lineas_catalogo else "(Catálogo vacío)"
 
+    lineas_provs = []
+    provs_validos = {}
+    if df_proveedores is not None and not df_proveedores.empty:
+        for _, pr in df_proveedores.iterrows():
+            p_nom = str(pr["nombre"]).strip()
+            if p_nom:
+                p_id = int(pr["id"])
+                provs_validos[p_id] = p_nom
+                lineas_provs.append(f"ID:{p_id} | {p_nom}")
+    proveedores_texto = "\n".join(lineas_provs) if lineas_provs else "(Sin proveedores registrados)"
+
+    unidades_validas = ("Unidad", "Docena", "Metro", "Kilo", "Litro", "Caja")
+    categorias_str = ", ".join(CATEGORIAS_DISPONIBLES)
+    unidades_str = ", ".join(unidades_validas)
+
     prompt = f"""Eres un asistente experto en inventario de ferretería en Perú.
-Analiza la imagen o PDF de esta boleta/factura de compra y extrae TODOS los productos comprados.
+Analiza la imagen o PDF de esta boleta/factura de compra, detecta el proveedor del encabezado y extrae TODOS los productos comprados.
+
+Proveedores registrados en la ferretería:
+{proveedores_texto}
 
 Catálogo actual de la ferretería (para empatar cada línea con su producto_id):
 {catalogo_texto}
 
+Categorías válidas de la tienda: {categorias_str}
+Unidades válidas de la tienda: {unidades_str}
+
 Reglas estrictas:
 1. Devuelve SOLO un JSON válido con esta estructura exacta:
 {{
+  "proveedor_detectado": "Nombre o razón social visible en el encabezado de la boleta, o vacío",
+  "proveedor_id": 12,
   "items": [
     {{
       "descripcion_boleta": "texto tal como figura en la boleta",
+      "nombre_sugerido": "Nombre limpio y claro del producto para ferretería",
+      "categoria_sugerida": "Electricidad",
+      "unidad_sugerida": "Unidad",
       "producto_id": 123,
       "cantidad": 1.0,
       "precio_compra_unitario": 10.5,
@@ -133,11 +225,13 @@ Reglas estrictas:
     }}
   ]
 }}
-2. Si la boleta muestra cantidad y monto total de la línea (importe/subtotal) pero NO muestra precio unitario claro, calcula precio_compra_unitario = importe / cantidad.
-3. Relaciona cada ítem con el producto_id más exacto del catálogo. Si NO existe una coincidencia clara, pon producto_id en null y confianza en "baja".
-4. Usa confianza: "alta" (coincidencia clara), "media" (coincidencia probable, revisar), "baja" (dudoso o producto nuevo).
-5. Si la unidad en la boleta (ej. caja, docena, ciento, paquete) podría diferir de la unidad del catálogo (ej. Unidad), indícalo brevemente en "nota" para que el usuario ajuste la cantidad.
-6. Ignora totales generales, subtotales finales, IGV, vuelto, encabezados, RUC, fechas o datos del proveedor. Extrae únicamente líneas de productos.
+2. Identifica el proveedor en el encabezado de la boleta en "proveedor_detectado" y pon su "proveedor_id" si coincide claramente con uno de la lista; si no coincide claramente, pon "proveedor_id": null.
+3. Si la boleta muestra cantidad y monto total de la línea (importe/subtotal) pero NO muestra precio unitario claro, calcula precio_compra_unitario = importe / cantidad.
+4. Relaciona cada ítem con el producto_id más exacto del catálogo SOLO si estás seguro. Si NO existe una coincidencia clara (producto nuevo o dudoso), pon "producto_id": null y "confianza": "baja". Si hay algo parecido pero no es seguro, usa "confianza": "media".
+5. Usa confianza: "alta" (coincidencia clara), "media" (coincidencia probable, revisar), "baja" (dudoso o producto nuevo).
+6. Completa SIEMPRE "nombre_sugerido" (nombre limpio en español, sin códigos internos raros ni todo en mayúsculas), "categoria_sugerida" (valor exacto de Categorías válidas) y "unidad_sugerida" (valor exacto de Unidades válidas).
+7. Si la unidad en la boleta (ej. caja, docena, ciento, paquete) podría diferir de la unidad del catálogo (ej. Unidad), indícalo brevemente en "nota" para que el usuario ajuste la cantidad.
+8. Ignora totales generales, subtotales finales, IGV, vuelto, RUC o fechas como si fueran ítems. Extrae únicamente líneas de productos.
 """
 
     client = genai.Client(api_key=api_key)
@@ -161,6 +255,24 @@ Reglas estrictas:
 
     data = json.loads(raw_text)
     raw_items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+
+    proveedor_detectado = str(data.get("proveedor_detectado", "") or "").strip() if isinstance(data, dict) else ""
+    proveedor_id = data.get("proveedor_id") if isinstance(data, dict) else None
+    try:
+        proveedor_id = int(proveedor_id) if proveedor_id is not None else None
+    except (ValueError, TypeError):
+        proveedor_id = None
+    if proveedor_id not in provs_validos:
+        proveedor_id = None
+
+    if proveedor_id is None and proveedor_detectado and provs_validos:
+        det_norm = normalizar_texto(proveedor_detectado)
+        if det_norm:
+            for p_id_cand, p_nom_cand in provs_validos.items():
+                nom_norm = normalizar_texto(p_nom_cand)
+                if nom_norm and (nom_norm in det_norm or det_norm in nom_norm):
+                    proveedor_id = p_id_cand
+                    break
 
     ids_validos = set(int(x) for x in df_catalogo["id"].tolist()) if not df_catalogo.empty else set()
     items_limpios = []
@@ -192,10 +304,18 @@ Reglas estrictas:
         conf = str(item.get("confianza", "media")).lower().strip()
         if conf not in ("alta", "media", "baja"):
             conf = "media"
+        if pid is None:
+            conf = "baja"
+
+        desc_boleta = str(item.get("descripcion_boleta", "")).strip() or "Ítem sin descripción"
+        nombre_sugerido = str(item.get("nombre_sugerido", "") or "").strip() or desc_boleta
 
         items_limpios.append(
             {
-                "descripcion_boleta": str(item.get("descripcion_boleta", "")).strip() or "Ítem sin descripción",
+                "descripcion_boleta": desc_boleta,
+                "nombre_sugerido": nombre_sugerido,
+                "categoria_sugerida": _normalizar_categoria_boleta(item.get("categoria_sugerida", "")),
+                "unidad_sugerida": _normalizar_unidad_boleta(item.get("unidad_sugerida", "")),
                 "producto_id": pid,
                 "cantidad": cant,
                 "precio_compra_unitario": precio_u,
@@ -204,7 +324,11 @@ Reglas estrictas:
             }
         )
 
-    return items_limpios
+    return {
+        "proveedor_detectado": proveedor_detectado,
+        "proveedor_id": proveedor_id,
+        "items": items_limpios,
+    }
 
 
 def generar_informe_compras_ia(
