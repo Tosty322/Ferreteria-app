@@ -1305,18 +1305,6 @@ _STOPWORDS_CODIGO = {
 }
 
 
-def _sugerir_precio_venta_boleta(costo: float, margen_pct: float = 30.0) -> float:
-    """Sugiere precio de venta aplicando margen y redondeo práctico de mostrador."""
-    if costo <= 0:
-        return 0.0
-    raw = float(costo) * (1.0 + float(margen_pct) / 100.0)
-    if raw >= 2.0:
-        redondeado = math.ceil(raw * 2.0) / 2.0
-    else:
-        redondeado = math.ceil(raw * 10.0) / 10.0
-    return max(round(redondeado, 2), round(float(costo), 2))
-
-
 def _generar_codigo_unico_boleta(nombre: str, codigos_ocupados_lower: set, fallback_idx: int = 1) -> str:
     """Genera un código interno legible y garantiza que no exista en BD ni en la misma boleta."""
     palabras = [
@@ -1564,24 +1552,14 @@ def vista_asistente_ia(conn):
         if prov_id_ia in prov_nombre_por_id:
             idx_prov_def = lista_opts_prov.index(prov_nombre_por_id[prov_id_ia])
 
-        col_cfg1, col_cfg2 = st.columns([2, 1])
-        with col_cfg1:
-            prov_sel_nombre = st.selectbox(
-                "🤝 Proveedor de esta boleta (se vinculará a los productos nuevos):",
-                lista_opts_prov,
-                index=idx_prov_def,
-                key=f"boleta_prov_{scan_id}",
-            )
-            if prov_nom_ia:
-                st.caption(f"🧾 Proveedor leído en la boleta: **{prov_nom_ia}**")
-        with col_cfg2:
-            margen_pct = st.selectbox(
-                "💹 Margen sugerido (nuevos):",
-                [30, 35, 40, 50],
-                index=0,
-                format_func=lambda m: f"+{m}%",
-                key=f"boleta_margen_{scan_id}",
-            )
+        prov_sel_nombre = st.selectbox(
+            "🤝 Proveedor de esta boleta (se vinculará a los productos nuevos):",
+            lista_opts_prov,
+            index=idx_prov_def,
+            key=f"boleta_prov_{scan_id}",
+        )
+        if prov_nom_ia:
+            st.caption(f"🧾 Proveedor leído en la boleta: **{prov_nom_ia}**")
         prov_boleta_id = int(proveedores_dict[prov_sel_nombre]) if prov_sel_nombre in proveedores_dict else None
 
         n_altos = sum(
@@ -1733,7 +1711,6 @@ def vista_asistente_ia(conn):
                     )
                     cod_sug = _generar_codigo_unico_boleta(nom_sug, codigos_reservados_lower, i + 1)
                     sideal_sug = float(max(math.ceil(float(item["cantidad"])), 10))
-                    p_venta_sug = _sugerir_precio_venta_boleta(float(item["precio_compra_unitario"]), margen_pct)
 
                     col_np1, col_np2, col_np3, col_np4 = st.columns([2.5, 1, 1, 1])
                     with col_np1:
@@ -1764,10 +1741,10 @@ def vista_asistente_ia(conn):
                         p_venta_final = st.number_input(
                             "Venta (S/)",
                             min_value=0.0,
-                            value=max(p_venta_sug, 0.0),
+                            value=0.0,
                             step=0.10,
                             format="%.2f",
-                            key=f"ia_npv_{scan_id}_{i}_{margen_pct}",
+                            key=f"ia_npv_{scan_id}_{i}",
                         )
 
                     with st.expander("⚙️ Detalles (Código, Categoría, Unidad, Stock Ideal)", expanded=False):
