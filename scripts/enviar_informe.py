@@ -17,6 +17,7 @@ from modules.informes_correo import (
     fmt_soles,
     generar_analisis_ia_informe,
     generar_graficos_informe,
+    generar_pdf_informe,
     recopilar_datos_informe,
     renderizar_html_informe,
 )
@@ -78,6 +79,11 @@ def main() -> int:
         "--salida-html",
         default="",
         help="Ruta opcional para guardar una vista previa HTML autocontenida del informe.",
+    )
+    parser.add_argument(
+        "--salida-pdf",
+        default="",
+        help="Ruta opcional para guardar el PDF generado localmente.",
     )
     args = parser.parse_args()
 
@@ -146,8 +152,21 @@ def main() -> int:
         analisis_ia = generar_analisis_ia_informe(datos, api_key=api_key, modelo=modelo)
     print(f"Análisis IA: {'OK' if analisis_ia.get('ok') else 'No aplicado (' + str(analisis_ia.get('error', '')) + ')'}")
 
+    pdf_nombre, pdf_bytes = generar_pdf_informe(datos, analisis_ia, graficos)
+    if pdf_bytes:
+        print(f"PDF generado: {pdf_nombre} ({len(pdf_bytes) / 1024:.1f} KB)")
+        if args.salida_pdf and args.salida_pdf.strip():
+            pdf_out = Path(args.salida_pdf.strip())
+            pdf_out.parent.mkdir(parents=True, exist_ok=True)
+            pdf_out.write_bytes(pdf_bytes)
+            print(f"PDF guardado en: {pdf_out}")
+    else:
+        print("PDF omitido: reportlab no instalado.")
+
     if args.salida_html and args.salida_html.strip():
-        asunto_prev, html_prev, _ = renderizar_html_informe(datos, analisis_ia, graficos, modo_cid=False)
+        asunto_prev, html_prev, _ = renderizar_html_informe(
+            datos, analisis_ia, graficos, modo_cid=False, tiene_pdf=bool(pdf_bytes)
+        )
         out_path = Path(args.salida_html.strip())
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(html_prev, encoding="utf-8")
@@ -157,7 +176,9 @@ def main() -> int:
         print("Modo --dry-run activo: correo NO enviado.")
         return 0
 
-    asunto, html_body, texto_plano = renderizar_html_informe(datos, analisis_ia, graficos, modo_cid=True)
+    asunto, html_body, texto_plano = renderizar_html_informe(
+        datos, analisis_ia, graficos, modo_cid=True, tiene_pdf=bool(pdf_bytes)
+    )
     config_correo = {
         "email_to": os.environ.get("EMAIL_TO", ""),
         "email_from": os.environ.get("EMAIL_FROM", ""),
@@ -173,6 +194,7 @@ def main() -> int:
         texto_plano=texto_plano,
         graficos=graficos,
         config=config_correo,
+        pdf_adjunto=(pdf_nombre, pdf_bytes) if pdf_bytes else None,
     )
     print(f"Correo enviado con éxito: {resultado_envio}")
     return 0

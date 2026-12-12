@@ -352,6 +352,205 @@ def _delta_pct(actual: float, anterior: float) -> float | None:
     return ((actual - anterior) / abs(anterior)) * 100.0
 
 
+def _bucket_serie_periodo(df_in: pd.DataFrame, tipo: str) -> pd.Series:
+    if df_in is None or df_in.empty:
+        return pd.Series(dtype=object)
+    dt = pd.to_datetime(df_in["fecha_hora"], errors="coerce")
+    out = pd.Series([None] * len(df_in), index=df_in.index, dtype=object)
+    mask = dt.notna()
+    if not mask.any():
+        return out
+    dt_ok = dt[mask]
+    if tipo == "diario":
+        out.loc[mask] = dt_ok.dt.strftime("%Y-%m-%d")
+    elif tipo == "semanal":
+        iso = dt_ok.dt.isocalendar()
+        out.loc[mask] = iso.year.astype(int).astype(str) + "-W" + iso.week.astype(int).astype(str).str.zfill(2)
+    else:
+        out.loc[mask] = dt_ok.dt.strftime("%Y-%m")
+    return out
+
+
+def _calcular_comparativa_historica(engine, tipo: str, fecha_ini: date) -> dict:
+    """Calcula promedios históricos por período activo (día/semana/mes) previos a fecha_ini."""
+    ini_act = fecha_ini.strftime("%Y-%m-%d 00:00:00")
+    params_h = {"ini_act": ini_act}
+
+    df_v = _query_df(
+        engine,
+        """
+        SELECT id, fecha_hora, total
+        FROM ventas
+        WHERE (anulada IS NULL OR anulada = FALSE)
+          AND CAST(fecha_hora AS TEXT) < :ini_act
+        """,
+        params_h,
+    )
+    df_d = _query_df(
+        engine,
+        """
+        SELECT v.fecha_hora, dv.cantidad,
+               COALESCE(dv.precio_compra, p.precio_compra, 0) AS costo_unitario
+        FROM detalle_ventas dv
+        JOIN ventas v ON dv.venta_id = v.id
+        LEFT JOIN productos p ON dv.producto_id = p.id
+        WHERE (v.anulada IS NULL OR v.anulada = FALSE)
+          AND CAST(v.fecha_hora AS TEXT) < :ini_act
+        """,
+        params_h,
+    )
+    try:
+        df_dev = _query_df(
+            engine,
+            """
+            SELECT d.fecha_hora, d.cantidad, d.monto_reembolso,
+                   COALESCE(p.precio_compra, 0) AS costo_prod
+            FROM devoluciones d
+            LEFT JOIN ventas v ON d.venta_id = v.id
+            LEFT JOIN productos p ON d.producto_id = p.id
+            WHERE (v.anulada IS NULL OR v.anulada = FALSE)
+              AND CAST(d.fecha_hora AS TEXT) < :ini_act
+            """,
+            params_h,
+        )
+    except Exception:
+        df_dev = pd.DataFrame()
+    df_g = _query_df(
+        engine,
+        """
+        SELECT fecha_hora, monto
+        FROM gastos
+        WHERE CAST(fecha_hora AS TEXT) < :ini_act
+        """,
+        params_h,
+    )
+
+    def _agg(df_in: pd.DataFrame, col: str, agg_fn: str = "sum") -> dict:
+        if df_in is None or df_in.empty:
+            return {}
+        tmp = df_in.copy()
+        tmp["_b"] = _bucket_serie_periodo(tmp, tipo)
+        tmp = tmp[tmp["_b"].notna()]
+        if tmp.empty:
+            return {}
+        s = tmp.groupby("_b")[col].count() if agg_fn == "count" else tmp.groupby("_b")[col].sum()
+        return {str(k): float(v or 0.0) for k, v in s.items()}
+
+    m_bol = _agg(df_v, "id", "count")
+    m_vb = _agg(df_v, "total", "sum")
+
+    if not df_d.empty:
+        tmp_d = df_d.copy()
+        tmp_d["_cst"] = tmp_d["cantidad"].fillna(0) * tmp_d["costo_unitario"].fillna(0)
+        m_cst = _agg(tmp_d, "_cst", "sum")
+    else:
+        m_cst = {}
+
+    m_dev = _agg(df_dev, "monto_reembolso", "sum")
+    if not df_dev.empty:
+        tmp_dc = df_dev.copy()
+        tmp_dc["_cd"] = tmp_dc["cantidad"].fillna(0) * tmp_dc["costo_prod"].fillna(0)
+        m_cdev = _agg(tmp_dc, "_cd", "sum")
+    else:
+        m_cdev = {}
+
+    m_gas = _agg(df_g, "monto", "sum")
+
+    buckets_todos = set(m_bol) | set(m_vb) | set(m_gas) | set(m_dev)
+    res_buckets = []
+    for b in sorted(buckets_todos):
+        n_b = m_bol.get(b, 0.0)
+        vn_b = m_vb.get(b, 0.0) - m_dev.get(b, 0.0)
+        cst_b = max(m_cst.get(b, 0.0) - m_cdev.get(b, 0.0), 0.0)
+        gas_b = m_gas.get(b, 0.0)
+        if n_b > 0 or gas_b > 0 or m_dev.get(b, 0.0) > 0:
+            res_buckets.append(
+                {
+                    "boletas": n_b,
+                    "ventas_netas": vn_b,
+                    "gastos": gas_b,
+                    "utilidad_neta": (vn_b - cst_b) - gas_b,
+                }
+            )
+
+    n_per = len(res_buckets)
+    unidad_map = {
+        "diario": "días activos",
+        "semanal": "semanas activas",
+        "mensual": "meses activos",
+    }
+    if n_per == 0:
+        return {
+            "n_periodos": 0,
+            "unidad_etiqueta": unidad_map.get(tipo, "períodos"),
+            "ventas_netas_prom": 0.0,
+            "gastos_totales_prom": 0.0,
+            "utilidad_neta_prom": 0.0,
+            "boletas_prom": 0.0,
+        }
+
+    return {
+        "n_periodos": n_per,
+        "unidad_etiqueta": unidad_map.get(tipo, "períodos"),
+        "ventas_netas_prom": sum(r["ventas_netas"] for r in res_buckets) / n_per,
+        "gastos_totales_prom": sum(r["gastos"] for r in res_buckets) / n_per,
+        "utilidad_neta_prom": sum(r["utilidad_neta"] for r in res_buckets) / n_per,
+        "boletas_prom": sum(r["boletas"] for r in res_buckets) / n_per,
+    }
+
+
+def _calcular_comparativa_mes_anterior(engine, tipo: str, fecha_ini: date) -> dict:
+    """Calcula el desempeño del mes calendario anterior y su equivalente comparable."""
+    mes_ant_fin = fecha_ini.replace(day=1) - timedelta(days=1)
+    mes_ant_ini = mes_ant_fin.replace(day=1)
+    etiqueta_mes = f"{MESES_ES.get(mes_ant_ini.month, '')} {mes_ant_ini.year}".strip()
+
+    m_prev = _cargar_metricas_basicas(engine, mes_ant_ini, mes_ant_fin)
+    fechas_act = set()
+    for df_ref in (m_prev["df_ventas"], m_prev["df_gastos"], m_prev["df_dev"]):
+        if df_ref is not None and not df_ref.empty:
+            s_dt = pd.to_datetime(df_ref["fecha_hora"], errors="coerce").dropna()
+            fechas_act.update(s_dt.dt.date.tolist())
+
+    dias_activos = len(fechas_act)
+    semanas_activas = len({(d.isocalendar().year, d.isocalendar().week) for d in fechas_act})
+    tiene_datos = dias_activos > 0
+
+    if tipo == "diario":
+        divisor = float(dias_activos) if dias_activos > 0 else 0.0
+        etiqueta_base = f"Prom. diario {etiqueta_mes}"
+    elif tipo == "semanal":
+        divisor = float(semanas_activas) if semanas_activas > 0 else 0.0
+        etiqueta_base = f"Prom. semanal {etiqueta_mes}"
+    else:
+        divisor = 1.0 if tiene_datos else 0.0
+        etiqueta_base = f"Total {etiqueta_mes}"
+
+    if divisor > 0:
+        vn_comp = m_prev["ventas_netas"] / divisor
+        gas_comp = m_prev["gastos_totales"] / divisor
+        util_comp = m_prev["utilidad_neta"] / divisor
+        bol_comp = m_prev["n_boletas"] / divisor
+    else:
+        vn_comp = gas_comp = util_comp = bol_comp = 0.0
+
+    return {
+        "etiqueta_mes": etiqueta_mes,
+        "etiqueta_base": etiqueta_base,
+        "tiene_datos": tiene_datos,
+        "dias_activos": dias_activos,
+        "semanas_activas": semanas_activas,
+        "ventas_netas_tot": m_prev["ventas_netas"],
+        "gastos_tot": m_prev["gastos_totales"],
+        "utilidad_neta_tot": m_prev["utilidad_neta"],
+        "n_boletas_tot": m_prev["n_boletas"],
+        "ventas_netas_comp": vn_comp,
+        "gastos_comp": gas_comp,
+        "utilidad_neta_comp": util_comp,
+        "boletas_comp": bol_comp,
+    }
+
+
 def recopilar_datos_informe(
     engine,
     tipo: str,
@@ -647,6 +846,16 @@ def recopilar_datos_informe(
         "balance_yape": act["balance_yape"],
         "ticket_promedio": ticket_promedio,
     }
+    hist = _calcular_comparativa_historica(engine, tipo, fecha_ini)
+    hist["delta_ventas_pct"] = _delta_pct(act["ventas_netas"], hist["ventas_netas_prom"]) if hist["n_periodos"] > 0 else None
+    hist["delta_gastos_pct"] = _delta_pct(act["gastos_totales"], hist["gastos_totales_prom"]) if hist["n_periodos"] > 0 else None
+    hist["delta_utilidad_pct"] = _delta_pct(act["utilidad_neta"], hist["utilidad_neta_prom"]) if hist["n_periodos"] > 0 else None
+
+    mes_ant = _calcular_comparativa_mes_anterior(engine, tipo, fecha_ini)
+    mes_ant["delta_ventas_pct"] = _delta_pct(act["ventas_netas"], mes_ant["ventas_netas_comp"]) if mes_ant["tiene_datos"] else None
+    mes_ant["delta_gastos_pct"] = _delta_pct(act["gastos_totales"], mes_ant["gastos_comp"]) if mes_ant["tiene_datos"] else None
+    mes_ant["delta_utilidad_pct"] = _delta_pct(act["utilidad_neta"], mes_ant["utilidad_neta_comp"]) if mes_ant["tiene_datos"] else None
+
     comparativa = {
         "ventas_netas_prev": prev["ventas_netas"],
         "gastos_totales_prev": prev["gastos_totales"],
@@ -655,6 +864,8 @@ def recopilar_datos_informe(
         "delta_ventas_pct": _delta_pct(act["ventas_netas"], prev["ventas_netas"]),
         "delta_gastos_pct": _delta_pct(act["gastos_totales"], prev["gastos_totales"]),
         "delta_utilidad_pct": _delta_pct(act["utilidad_neta"], prev["utilidad_neta"]),
+        "historico": hist,
+        "mes_anterior": mes_ant,
     }
 
     return {
@@ -710,6 +921,72 @@ def generar_graficos_informe(datos: dict) -> dict:
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "sans-serif"]
     plt.rcParams["axes.edgecolor"] = "#CBD5E1"
     plt.rcParams["axes.linewidth"] = 0.8
+
+    # 0. Comparativa: Actual vs Promedio Histórico vs Mes Anterior
+    comp = datos.get("comparativa") or {}
+    hist = comp.get("historico") or {}
+    mes_ant = comp.get("mes_anterior") or {}
+    series_comp = [("Actual", [k["ventas_netas"], k["gastos_totales"], k["utilidad_neta"]], "#0284C7")]
+    if hist.get("n_periodos", 0) > 0:
+        series_comp.append(
+            (
+                f"Prom. histórico ({hist['n_periodos']})",
+                [hist["ventas_netas_prom"], hist["gastos_totales_prom"], hist["utilidad_neta_prom"]],
+                "#64748B",
+            )
+        )
+    if mes_ant.get("tiene_datos"):
+        series_comp.append(
+            (
+                mes_ant.get("etiqueta_base") or f"Mes anterior",
+                [mes_ant["ventas_netas_comp"], mes_ant["gastos_comp"], mes_ant["utilidad_neta_comp"]],
+                "#7C3AED",
+            )
+        )
+    if len(series_comp) >= 2 and (k["ventas_netas"] > 0 or k["gastos_totales"] > 0 or mes_ant.get("tiene_datos")):
+        cats_cmp = ["Ventas Netas", "Gastos", "Utilidad Neta"]
+        n_s = len(series_comp)
+        w = 0.72 / n_s
+        x_base = [0, 1, 2]
+        todos_vals = [v for _, vals, _ in series_comp for v in vals] + [0.0]
+        y_max = max(todos_vals)
+        y_min = min(todos_vals)
+        rango_y = max(y_max - y_min, 1.0)
+
+        fig, ax = plt.subplots(figsize=(7.4, 3.4))
+        for idx_s, (lbl_s, vals_s, col_s) in enumerate(series_comp):
+            offset = (idx_s - (n_s - 1) / 2.0) * w
+            xs = [xi + offset for xi in x_base]
+            bars = ax.bar(xs, vals_s, width=w * 0.92, color=col_s, label=lbl_s)
+            for b, val in zip(bars, vals_s):
+                va = "bottom" if val >= 0 else "top"
+                dy = rango_y * 0.02 if val >= 0 else -rango_y * 0.02
+                ax.text(
+                    b.get_x() + b.get_width() / 2,
+                    val + dy,
+                    f"S/{val:,.0f}",
+                    ha="center",
+                    va=va,
+                    fontsize=7.5,
+                    color="#0F172A",
+                    fontweight="bold",
+                )
+        ax.axhline(0, color="#94A3B8", linewidth=0.8)
+        ax.set_ylim(y_min - rango_y * 0.16, y_max + rango_y * 0.18)
+        ax.set_xticks(x_base)
+        ax.set_xticklabels(cats_cmp, fontsize=9.5, fontweight="bold")
+        ax.set_title("Comparativa: Actual vs Promedio Histórico vs Mes Anterior", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_ylabel("Soles (S/)", fontsize=9, color="#334155")
+        ax.grid(axis="y", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.legend(loc="upper right", frameon=True, facecolor="#F8FAFC", edgecolor="#E2E8F0", fontsize=7.8)
+        fig.tight_layout()
+        graficos["chart_comparativa"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Comparativa vs Promedio Histórico y Mes Anterior",
+        }
 
     # 1. Evolución diaria (semanal / mensual con >= 2 días de movimiento)
     evol = datos.get("evolucion_diaria") or []
@@ -946,6 +1223,28 @@ def generar_analisis_ia_informe(
                 "delta_gastos_pct": round(comp["delta_gastos_pct"], 1) if comp["delta_gastos_pct"] is not None else None,
                 "utilidad_prev": round(comp["utilidad_neta_prev"], 2),
             },
+            "comparativa_historica": {
+                "periodos_activos": comp["historico"]["n_periodos"],
+                "unidad": comp["historico"]["unidad_etiqueta"],
+                "ventas_netas_prom": round(comp["historico"]["ventas_netas_prom"], 2),
+                "gastos_prom": round(comp["historico"]["gastos_totales_prom"], 2),
+                "utilidad_prom": round(comp["historico"]["utilidad_neta_prom"], 2),
+                "delta_ventas_pct": round(comp["historico"]["delta_ventas_pct"], 1) if comp["historico"]["delta_ventas_pct"] is not None else None,
+                "delta_utilidad_pct": round(comp["historico"]["delta_utilidad_pct"], 1) if comp["historico"]["delta_utilidad_pct"] is not None else None,
+            },
+            "comparativa_mes_anterior": {
+                "mes": comp["mes_anterior"]["etiqueta_mes"],
+                "base_comparable": comp["mes_anterior"]["etiqueta_base"],
+                "tiene_datos": comp["mes_anterior"]["tiene_datos"],
+                "ventas_totales_mes": round(comp["mes_anterior"]["ventas_netas_tot"], 2),
+                "gastos_totales_mes": round(comp["mes_anterior"]["gastos_tot"], 2),
+                "utilidad_total_mes": round(comp["mes_anterior"]["utilidad_neta_tot"], 2),
+                "ventas_comparable": round(comp["mes_anterior"]["ventas_netas_comp"], 2),
+                "gastos_comparable": round(comp["mes_anterior"]["gastos_comp"], 2),
+                "utilidad_comparable": round(comp["mes_anterior"]["utilidad_neta_comp"], 2),
+                "delta_ventas_pct": round(comp["mes_anterior"]["delta_ventas_pct"], 1) if comp["mes_anterior"]["delta_ventas_pct"] is not None else None,
+                "delta_utilidad_pct": round(comp["mes_anterior"]["delta_utilidad_pct"], 1) if comp["mes_anterior"]["delta_utilidad_pct"] is not None else None,
+            },
             "gastos_por_tipo": datos["gastos_por_tipo"][:8],
             "compras_reposicion_detalle": datos["compras_detalle"][:10],
             "top_productos": datos["top_productos"][:8],
@@ -961,14 +1260,15 @@ def generar_analisis_ia_informe(
         }
 
         guia_tipo = {
-            "diario": "Evalúa el cierre del día: balance Efectivo vs Yape, gastos del día, compras de reposición, subidas de costo y qué reponer primero mañana.",
-            "semanal": "Evalúa el desempeño de la semana frente a la semana anterior: tendencia de ventas y gastos, productos estrella, control de gastos y reposiciones clave.",
-            "mensual": "Haz un diagnóstico ejecutivo mensual frente al mes anterior: rentabilidad real, categorías más rentables, peso de gastos sobre la ganancia bruta y recomendaciones estratégicas.",
+            "diario": "Evalúa el cierre de hoy frente al promedio histórico diario y frente al mes anterior (además del balance Efectivo vs Yape, gastos, compras y reposición).",
+            "semanal": "Evalúa la semana frente al promedio histórico semanal, frente al mes anterior y frente a la semana previa (tendencias, gastos, compras y reposiciones).",
+            "mensual": "Haz un diagnóstico ejecutivo mensual frente al promedio histórico mensual y frente al mes anterior completo (rentabilidad, categorías clave, gastos y estrategia).",
         }.get(datos["tipo"], "Analiza el desempeño financiero y operativo del período.")
 
         prompt = f"""Eres el asesor financiero y operativo de una ferretería en Perú (moneda: Soles S/).
 Redacta un análisis claro, directo y accionable para el dueño basado ÚNICAMENTE en estas cifras reales.
 Enfoque del reporte ({datos['tipo']}): {guia_tipo}
+Incluye explícitamente cómo estuvo el período frente al **promedio histórico** y frente al **mes anterior** cuando existan datos.
 
 DATOS EXACTOS DEL PERÍODO:
 {json.dumps(resumen_compacto, ensure_ascii=False)}
@@ -1036,6 +1336,7 @@ def renderizar_html_informe(
     analisis_ia: dict,
     graficos: dict,
     modo_cid: bool = True,
+    tiene_pdf: bool = False,
 ) -> tuple[str, str, str]:
     """Construye asunto, HTML responsive con estilos inline y versión de texto plano."""
     tipo = datos["tipo"]
@@ -1090,6 +1391,83 @@ def renderizar_html_informe(
         sub_util += f"<br>{d_util}"
 
     color_util_borde = "#10B981" if k["utilidad_neta"] >= 0 else "#EF4444"
+
+    # Tabla Comparativa: Actual vs Promedio Histórico vs Mes Anterior
+    hist = comp.get("historico") or {}
+    mes_ant = comp.get("mes_anterior") or {}
+
+    def _celda_comp(val_txt: str, delta: float | None, inverso: bool = False, disponible: bool = True) -> str:
+        if not disponible:
+            return '<td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12px;color:#94A3B8;text-align:right;">Sin datos previos</td>'
+        d_html = _fmt_delta_html(delta, inverso=inverso).replace(" vs anterior", "")
+        return (
+            f'<td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;color:#0F172A;text-align:right;white-space:nowrap;">'
+            f'<strong>{_esc(val_txt)}</strong>'
+            f'{f"<br>{d_html}" if d_html else ""}</td>'
+        )
+
+    th_cmp = 'style="text-align:left;padding:8px;background:#F1F5F9;color:#334155;font-size:11.5px;border-bottom:1px solid #CBD5E1;"'
+    th_cmp_r = 'style="text-align:right;padding:8px;background:#F1F5F9;color:#334155;font-size:11.5px;border-bottom:1px solid #CBD5E1;"'
+    td_cmp = 'style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;color:#0F172A;"'
+
+    h_disp = hist.get("n_periodos", 0) > 0
+    m_disp = bool(mes_ant.get("tiene_datos"))
+    hdr_hist = f"Prom. Histórico ({hist.get('n_periodos', 0)} {hist.get('unidad_etiqueta', 'períodos')})" if h_disp else "Prom. Histórico"
+    hdr_mes = mes_ant.get("etiqueta_base") or f"Mes Anterior ({mes_ant.get('etiqueta_mes', '')})"
+
+    d_bol_h = _delta_pct(float(k["n_boletas"]), hist.get("boletas_prom", 0.0)) if h_disp else None
+    d_bol_m = _delta_pct(float(k["n_boletas"]), mes_ant.get("boletas_comp", 0.0)) if m_disp else None
+
+    nota_mes_tot = (
+        f'<div style="font-size:11.5px;color:#475569;margin-top:5px;">'
+        f'📅 Referencia total de <strong>{_esc(mes_ant["etiqueta_mes"])}</strong> ({mes_ant["dias_activos"]} días activos): '
+        f'Ventas <strong>{fmt_soles(mes_ant["ventas_netas_tot"])}</strong> · '
+        f'Gastos <strong>{fmt_soles(mes_ant["gastos_tot"])}</strong> · '
+        f'Utilidad <strong>{fmt_soles(mes_ant["utilidad_neta_tot"])}</strong> · '
+        f'{mes_ant["n_boletas_tot"]} boletas.</div>'
+        if m_disp
+        else ""
+    )
+    comparativa_html = f"""
+      <h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:18px;">📈 Comparativa: Actual vs Promedio Histórico vs Mes Anterior</h3>
+      <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;">
+        <thead>
+          <tr>
+            <th {th_cmp}>Indicador</th>
+            <th {th_cmp_r}>Período Actual</th>
+            <th {th_cmp_r}>{_esc(hdr_hist)}</th>
+            <th {th_cmp_r}>{_esc(hdr_mes)}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td {td_cmp}><strong>Ventas Netas</strong></td>
+            <td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;text-align:right;"><strong>{fmt_soles(k['ventas_netas'])}</strong></td>
+            {_celda_comp(fmt_soles(hist.get('ventas_netas_prom', 0)), hist.get('delta_ventas_pct'), False, h_disp)}
+            {_celda_comp(fmt_soles(mes_ant.get('ventas_netas_comp', 0)), mes_ant.get('delta_ventas_pct'), False, m_disp)}
+          </tr>
+          <tr>
+            <td {td_cmp}><strong>Gastos Operativos</strong></td>
+            <td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;text-align:right;"><strong>{fmt_soles(k['gastos_totales'])}</strong></td>
+            {_celda_comp(fmt_soles(hist.get('gastos_totales_prom', 0)), hist.get('delta_gastos_pct'), True, h_disp)}
+            {_celda_comp(fmt_soles(mes_ant.get('gastos_comp', 0)), mes_ant.get('delta_gastos_pct'), True, m_disp)}
+          </tr>
+          <tr>
+            <td {td_cmp}><strong>Utilidad Neta Real</strong></td>
+            <td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;text-align:right;"><strong>{fmt_soles(k['utilidad_neta'])}</strong></td>
+            {_celda_comp(fmt_soles(hist.get('utilidad_neta_prom', 0)), hist.get('delta_utilidad_pct'), False, h_disp)}
+            {_celda_comp(fmt_soles(mes_ant.get('utilidad_neta_comp', 0)), mes_ant.get('delta_utilidad_pct'), False, m_disp)}
+          </tr>
+          <tr>
+            <td {td_cmp}><strong>Boletas Emitidas</strong></td>
+            <td style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;text-align:right;"><strong>{k['n_boletas']}</strong></td>
+            {_celda_comp(f"{hist.get('boletas_prom', 0):.1f}", d_bol_h, False, h_disp)}
+            {_celda_comp(f"{mes_ant.get('boletas_comp', 0):.1f}" if tipo != "mensual" else f"{mes_ant.get('n_boletas_tot', 0)}", d_bol_m, False, m_disp)}
+          </tr>
+        </tbody>
+      </table>
+      {nota_mes_tot}
+    """
 
     # Bloque IA
     ia_html = ""
@@ -1239,6 +1617,12 @@ def renderizar_html_informe(
         '</div>'
     )
 
+    aviso_pdf_html = (
+        '<div style="font-size:12px;color:#93C5FD;margin-top:4px;">📎 Informe completo adjunto en formato PDF.</div>'
+        if tiene_pdf
+        else ""
+    )
+
     html_body = f"""<!DOCTYPE html>
 <html lang="es">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -1247,6 +1631,7 @@ def renderizar_html_informe(
     <div style="background:linear-gradient(135deg,#0F172A,#1E293B);color:#FFFFFF;padding:18px 22px;">
       <div style="font-size:19px;font-weight:700;">{_esc(titulo_doc)}</div>
       <div style="font-size:13.5px;color:#CBD5E1;margin-top:4px;">📅 {_esc(datos['etiqueta_periodo'])} · Generado {_esc(datos['generado_en'])} (Hora Perú)</div>
+      {aviso_pdf_html}
     </div>
 
     <div style="padding:18px 20px;">
@@ -1270,6 +1655,7 @@ def renderizar_html_informe(
         <span style="color:#64748B;font-size:12px;">({len(datos['compras_detalle'])} registros; entra como inventario y no se resta como gasto operativo)</span>
       </div>
 
+      {comparativa_html}
       {ia_html}
       {graficos_html}
 
@@ -1302,6 +1688,17 @@ def renderizar_html_informe(
         f"Utilidad Neta Real: {fmt_soles(k['utilidad_neta'])}",
         f"Compras / Reposición: {fmt_soles(k['compras_totales'])} ({len(datos['compras_detalle'])} ítems)",
     ]
+    if h_disp:
+        lineas_txt.append(
+            f"Prom. Histórico ({hist['n_periodos']} {hist['unidad_etiqueta']}): "
+            f"Ventas {fmt_soles(hist['ventas_netas_prom'])} | Gastos {fmt_soles(hist['gastos_totales_prom'])} | Utilidad {fmt_soles(hist['utilidad_neta_prom'])}"
+        )
+    if m_disp:
+        lineas_txt.append(
+            f"Mes Anterior ({mes_ant['etiqueta_base']}): "
+            f"Ventas {fmt_soles(mes_ant['ventas_netas_comp'])} | Gastos {fmt_soles(mes_ant['gastos_comp'])} | Utilidad {fmt_soles(mes_ant['utilidad_neta_comp'])} "
+            f"(Total mes: Ventas {fmt_soles(mes_ant['ventas_netas_tot'])}, Utilidad {fmt_soles(mes_ant['utilidad_neta_tot'])})"
+        )
     if analisis_ia and analisis_ia.get("ok"):
         lineas_txt.append("")
         lineas_txt.append(f"Análisis IA: {analisis_ia.get('titular', '')}")
@@ -1321,6 +1718,440 @@ def renderizar_html_informe(
     return asunto, html_body, "\n".join(lineas_txt)
 
 
+def _limpiar_texto_pdf(texto) -> str:
+    """Elimina emojis y selectores fuera del plano BMP para evitar cuadros negros en PDF."""
+    s = str(texto or "")
+    out = []
+    for ch in s:
+        cp = ord(ch)
+        if cp in (0xFE0E, 0xFE0F, 0x200D):
+            continue
+        if cp > 0xFFFF or (0x2600 <= cp <= 0x27BF):
+            continue
+        out.append(ch)
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _registrar_fuentes_pdf() -> tuple[str, str]:
+    """Registra una fuente Unicode (DejaVuSans o Arial) si existe en el sistema."""
+    from pathlib import Path
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    candidatos = []
+    try:
+        import matplotlib
+
+        ttf_dir = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+        candidatos.append((ttf_dir / "DejaVuSans.ttf", ttf_dir / "DejaVuSans-Bold.ttf", "DejaVuPDF"))
+    except Exception:
+        pass
+    candidatos.extend(
+        [
+            (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), "DejaVuPDF"),
+            (Path("C:/Windows/Fonts/arial.ttf"), Path("C:/Windows/Fonts/arialbd.ttf"), "ArialPDF"),
+        ]
+    )
+    for reg_p, bold_p, fam in candidatos:
+        if reg_p.exists() and bold_p.exists():
+            try:
+                if fam not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(fam, str(reg_p)))
+                    pdfmetrics.registerFont(TTFont(f"{fam}-Bold", str(bold_p)))
+                return fam, f"{fam}-Bold"
+            except Exception:
+                continue
+    return "Helvetica", "Helvetica-Bold"
+
+
+def _fmt_delta_pdf(delta_pct: float | None) -> str:
+    if delta_pct is None:
+        return ""
+    signo = "+" if delta_pct >= 0 else "-"
+    return f" ({signo}{abs(delta_pct):.1f}%)"
+
+
+def generar_pdf_informe(
+    datos: dict,
+    analisis_ia: dict,
+    graficos: dict,
+) -> tuple[str | None, bytes | None]:
+    """Genera el informe completo en formato PDF A4 con tablas, comparativas, IA y gráficos."""
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import cm
+        from reportlab.lib.utils import ImageReader
+        from reportlab.platypus import Image as RLImage, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except Exception:
+        return None, None
+
+    tipo = datos["tipo"]
+    k = datos["kpis"]
+    comp = datos["comparativa"]
+    hist = comp.get("historico") or {}
+    mes_ant = comp.get("mes_anterior") or {}
+    al = datos["alertas"]
+
+    if tipo == "diario":
+        nombre_pdf = f"Informe_Diario_{datos['fecha_ini']}.pdf"
+        titulo_pdf = "Informe Diario de Cierre - Ferretería"
+    elif tipo == "semanal":
+        nombre_pdf = f"Resumen_Semanal_{datos['fecha_ini']}_a_{datos['fecha_fin']}.pdf"
+        titulo_pdf = "Resumen y Análisis Semanal - Ferretería"
+    else:
+        nombre_pdf = f"Resumen_Mensual_{datos['fecha_ini'][:7]}.pdf"
+        titulo_pdf = "Resumen y Análisis Mensual - Ferretería"
+
+    font_reg, font_bold = _registrar_fuentes_pdf()
+    base_styles = getSampleStyleSheet()
+
+    st_title = ParagraphStyle("FTit", parent=base_styles["Normal"], fontName=font_bold, fontSize=15, leading=19, textColor=colors.white)
+    st_sub = ParagraphStyle("FSub", parent=base_styles["Normal"], fontName=font_reg, fontSize=9.5, leading=13, textColor=colors.HexColor("#CBD5E1"))
+    st_h2 = ParagraphStyle("FH2", parent=base_styles["Normal"], fontName=font_bold, fontSize=11, leading=14, textColor=colors.HexColor("#0F172A"), spaceBefore=10, spaceAfter=4)
+    st_body = ParagraphStyle("FBody", parent=base_styles["Normal"], fontName=font_reg, fontSize=8.8, leading=12, textColor=colors.HexColor("#1E293B"))
+    st_small = ParagraphStyle("FSmall", parent=base_styles["Normal"], fontName=font_reg, fontSize=8, leading=10.5, textColor=colors.HexColor("#475569"))
+    st_kpi_lbl = ParagraphStyle("FKpiL", parent=base_styles["Normal"], fontName=font_reg, fontSize=7.5, leading=10, textColor=colors.HexColor("#64748B"))
+    st_kpi_val = ParagraphStyle("FKpiV", parent=base_styles["Normal"], fontName=font_bold, fontSize=12, leading=15, textColor=colors.HexColor("#0F172A"))
+    st_th = ParagraphStyle("FTh", parent=base_styles["Normal"], fontName=font_bold, fontSize=8.2, leading=10.5, textColor=colors.HexColor("#1E293B"))
+    st_th_r = ParagraphStyle("FThR", parent=st_th, alignment=2)
+    st_td = ParagraphStyle("FTd", parent=base_styles["Normal"], fontName=font_reg, fontSize=8.2, leading=10.5, textColor=colors.HexColor("#0F172A"))
+    st_td_r = ParagraphStyle("FTdR", parent=st_td, alignment=2)
+
+    def _p(txt: str, style=st_body) -> Paragraph:
+        return Paragraph(html_lib.escape(_limpiar_texto_pdf(txt)), style)
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=1.5 * cm,
+        rightMargin=1.5 * cm,
+        topMargin=1.4 * cm,
+        bottomMargin=1.4 * cm,
+        title=titulo_pdf,
+    )
+    ancho_util = A4[0] - 3.0 * cm
+
+    story = []
+
+    # Portada / Banner superior
+    banner = Table(
+        [
+            [_p(titulo_pdf, st_title)],
+            [_p(f"Período: {datos['etiqueta_periodo']}  |  Generado: {datos['generado_en']} (Hora Perú)", st_sub)],
+        ],
+        colWidths=[ancho_util],
+    )
+    banner.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0F172A")),
+                ("TOPPADDING", (0, 0), (-1, 0), 10),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ]
+        )
+    )
+    story.append(banner)
+    story.append(Spacer(1, 0.35 * cm))
+
+    # Grid KPIs (2x3)
+    def _kpi_cell(lbl: str, val: str, sub: str) -> list:
+        return [_p(lbl.upper(), st_kpi_lbl), _p(val, st_kpi_val), _p(sub, st_small)]
+
+    kpi_grid = Table(
+        [
+            [
+                _kpi_cell("Ventas Netas", fmt_soles(k["ventas_netas"]), f"{k['n_boletas']} boletas | Ticket prom. {fmt_soles(k['ticket_promedio'])}"),
+                _kpi_cell("Ganancia Bruta", fmt_soles(k["ganancia_bruta"]), f"Margen {k['margen_pct']:.1f}% | Costo {fmt_soles(k['costo_mercaderia'])}"),
+            ],
+            [
+                _kpi_cell("Gastos Operativos", fmt_soles(k["gastos_totales"]), f"Efectivo {fmt_soles(k['g_efectivo'])} | Yape {fmt_soles(k['g_yape'])}"),
+                _kpi_cell("Utilidad Neta Real", fmt_soles(k["utilidad_neta"]), f"Flujo caja (s/compras): {fmt_soles(k['flujo_caja'])}"),
+            ],
+            [
+                _kpi_cell("Balance Efectivo", fmt_soles(k["balance_efectivo"]), f"Ingresos {fmt_soles(k['v_efectivo'])} | Gastos {fmt_soles(k['g_efectivo'])}"),
+                _kpi_cell("Balance Yape / Plin", fmt_soles(k["balance_yape"]), f"Ingresos {fmt_soles(k['v_yape'])} | Gastos {fmt_soles(k['g_yape'])}"),
+            ],
+        ],
+        colWidths=[ancho_util / 2.0, ancho_util / 2.0],
+    )
+    kpi_grid.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#CBD5E1")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ]
+        )
+    )
+    story.append(kpi_grid)
+    story.append(Spacer(1, 0.2 * cm))
+    story.append(
+        _p(
+            f"Inversión en Compras / Reposición de Stock en el período: {fmt_soles(k['compras_totales'])} ({len(datos['compras_detalle'])} registros; ingresa como inventario).",
+            st_small,
+        )
+    )
+
+    # Tabla Comparativa: Actual vs Promedio Histórico vs Mes Anterior
+    h_disp = hist.get("n_periodos", 0) > 0
+    m_disp = bool(mes_ant.get("tiene_datos"))
+    hdr_h = f"Prom. Histórico ({hist.get('n_periodos', 0)} {hist.get('unidad_etiqueta', 'períodos')})" if h_disp else "Prom. Histórico"
+    hdr_m = mes_ant.get("etiqueta_base") or f"Mes Anterior ({mes_ant.get('etiqueta_mes', '')})"
+
+    d_bol_h = _delta_pct(float(k["n_boletas"]), hist.get("boletas_prom", 0.0)) if h_disp else None
+    d_bol_m = _delta_pct(float(k["n_boletas"]), mes_ant.get("boletas_comp", 0.0)) if m_disp else None
+
+    filas_cmp = [
+        [_p("Indicador", st_th), _p("Actual", st_th_r), _p(hdr_h, st_th_r), _p(hdr_m, st_th_r)],
+        [
+            _p("Ventas Netas", st_td),
+            _p(fmt_soles(k["ventas_netas"]), st_td_r),
+            _p(f"{fmt_soles(hist.get('ventas_netas_prom', 0))}{_fmt_delta_pdf(hist.get('delta_ventas_pct'))}" if h_disp else "Sin datos previos", st_td_r),
+            _p(f"{fmt_soles(mes_ant.get('ventas_netas_comp', 0))}{_fmt_delta_pdf(mes_ant.get('delta_ventas_pct'))}" if m_disp else "Sin datos previos", st_td_r),
+        ],
+        [
+            _p("Gastos Operativos", st_td),
+            _p(fmt_soles(k["gastos_totales"]), st_td_r),
+            _p(f"{fmt_soles(hist.get('gastos_totales_prom', 0))}{_fmt_delta_pdf(hist.get('delta_gastos_pct'))}" if h_disp else "Sin datos previos", st_td_r),
+            _p(f"{fmt_soles(mes_ant.get('gastos_comp', 0))}{_fmt_delta_pdf(mes_ant.get('delta_gastos_pct'))}" if m_disp else "Sin datos previos", st_td_r),
+        ],
+        [
+            _p("Utilidad Neta Real", st_td),
+            _p(fmt_soles(k["utilidad_neta"]), st_td_r),
+            _p(f"{fmt_soles(hist.get('utilidad_neta_prom', 0))}{_fmt_delta_pdf(hist.get('delta_utilidad_pct'))}" if h_disp else "Sin datos previos", st_td_r),
+            _p(f"{fmt_soles(mes_ant.get('utilidad_neta_comp', 0))}{_fmt_delta_pdf(mes_ant.get('delta_utilidad_pct'))}" if m_disp else "Sin datos previos", st_td_r),
+        ],
+        [
+            _p("Boletas Emitidas", st_td),
+            _p(str(k["n_boletas"]), st_td_r),
+            _p(f"{hist.get('boletas_prom', 0):.1f}{_fmt_delta_pdf(d_bol_h)}" if h_disp else "Sin datos previos", st_td_r),
+            _p((f"{mes_ant.get('boletas_comp', 0):.1f}" if tipo != "mensual" else str(mes_ant.get("n_boletas_tot", 0))) + _fmt_delta_pdf(d_bol_m) if m_disp else "Sin datos previos", st_td_r),
+        ],
+    ]
+    t_cmp = Table(filas_cmp, colWidths=[ancho_util * 0.25, ancho_util * 0.21, ancho_util * 0.27, ancho_util * 0.27])
+    t_cmp.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(_p("Comparativa: Actual vs Promedio Histórico vs Mes Anterior", st_h2))
+    story.append(t_cmp)
+    if m_disp:
+        story.append(
+            _p(
+                f"Referencia total de {mes_ant['etiqueta_mes']} ({mes_ant['dias_activos']} días activos): "
+                f"Ventas {fmt_soles(mes_ant['ventas_netas_tot'])} | Gastos {fmt_soles(mes_ant['gastos_tot'])} | "
+                f"Utilidad {fmt_soles(mes_ant['utilidad_neta_tot'])} ({mes_ant['n_boletas_tot']} boletas).",
+                st_small,
+            )
+        )
+
+    # Análisis IA
+    if analisis_ia and analisis_ia.get("ok"):
+        elementos_ia = [
+            _p("Análisis Inteligente (Gemini)", ParagraphStyle("FIA", parent=st_th, fontSize=10, textColor=colors.HexColor("#1E3A8A"))),
+            Spacer(1, 0.1 * cm),
+            _p(analisis_ia.get("titular", ""), ParagraphStyle("FIAT", parent=st_body, fontName=font_bold)),
+        ]
+        for pt in analisis_ia.get("puntos_clave", []):
+            elementos_ia.append(_p(f"- {pt}", st_body))
+        if analisis_ia.get("acciones_sugeridas"):
+            elementos_ia.append(Spacer(1, 0.08 * cm))
+            elementos_ia.append(_p("Acciones sugeridas:", ParagraphStyle("FIAA", parent=st_body, fontName=font_bold)))
+            for ac in analisis_ia.get("acciones_sugeridas", []):
+                elementos_ia.append(_p(f"- {ac}", st_body))
+
+        caja_ia = Table([[elementos_ia]], colWidths=[ancho_util])
+        caja_ia.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#EFF6FF")),
+                    ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#93C5FD")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ]
+            )
+        )
+        story.append(Spacer(1, 0.25 * cm))
+        story.append(caja_ia)
+
+    # Gráficos
+    if graficos:
+        story.append(_p("Gráficos del Período", st_h2))
+        for g_info in graficos.values():
+            try:
+                img_reader = ImageReader(io.BytesIO(g_info["bytes"]))
+                iw, ih = img_reader.getSize()
+                max_w = ancho_util * 0.94
+                scale = max_w / float(iw) if iw else 1.0
+                draw_h = min(float(ih) * scale, 8.8 * cm)
+                draw_w = float(iw) * (draw_h / float(ih)) if ih else max_w
+                rl_img = RLImage(io.BytesIO(g_info["bytes"]), width=draw_w, height=draw_h)
+                story.append(KeepTogether([_p(g_info.get("titulo", ""), st_small), rl_img, Spacer(1, 0.25 * cm)]))
+            except Exception:
+                continue
+
+    def _tabla_simple(titulo: str, headers: list[tuple[str, bool]], filas: list[list[str]], col_ratios: list[float]):
+        story.append(_p(titulo, st_h2))
+        data_tbl = [[_p(h, st_th_r if es_r else st_th) for h, es_r in headers]]
+        for fl in filas:
+            data_tbl.append([_p(c, st_td_r if headers[idx][1] else st_td) for idx, c in enumerate(fl)])
+        tbl = Table(data_tbl, colWidths=[ancho_util * r for r in col_ratios], repeatRows=1)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+                    ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.append(tbl)
+
+    # Gastos por Tipo + Detalle
+    if datos["gastos_por_tipo"]:
+        _tabla_simple(
+            "Gastos por Tipo",
+            [("Tipo de Gasto", False), ("Cant.", True), ("Total", True), ("%", True)],
+            [[g["categoria"], str(g["n"]), fmt_soles(g["monto"]), f"{g['pct']:.1f}%"] for g in datos["gastos_por_tipo"]],
+            [0.50, 0.14, 0.22, 0.14],
+        )
+        limite_g = 30 if tipo == "diario" else 20
+        filas_gd_pdf = [
+            [
+                g["fecha_hora"][5:16],
+                g["categoria"],
+                g["metodo_pago"],
+                (g["registrado_por"] + " - " if g["registrado_por"] else "") + (g["anotacion"] or "-"),
+                fmt_soles(g["monto"]),
+            ]
+            for g in datos["gastos_detalle"][:limite_g]
+        ]
+        _tabla_simple(
+            "Detalle de Gastos",
+            [("Fecha/Hora", False), ("Tipo", False), ("Pago", False), ("Detalle", False), ("Monto", True)],
+            filas_gd_pdf,
+            [0.16, 0.20, 0.14, 0.34, 0.16],
+        )
+    else:
+        story.append(_p("Gastos", st_h2))
+        story.append(_p("No se registraron gastos en este período.", st_small))
+
+    # Compras / Reposiciones
+    if datos["compras_detalle"]:
+        filas_cp_pdf = []
+        for c in datos["compras_detalle"][:25]:
+            nom_c = c["producto"]
+            if c["es_nuevo"]:
+                nom_c += " [Nuevo]"
+            elif c["subio_costo"]:
+                nom_c += f" [Subió de {fmt_soles(c['precio_compra_anterior'])}]"
+            filas_cp_pdf.append(
+                [
+                    c["fecha_hora"][5:16],
+                    nom_c,
+                    f"{fmt_cant(c['cantidad'])} {c['unidad']}",
+                    fmt_soles(c["precio_compra_nuevo"]),
+                    fmt_soles(c["costo_total"]),
+                ]
+            )
+        _tabla_simple(
+            "Compras / Mercadería Ingresada",
+            [("Fecha", False), ("Producto", False), ("Cant.", True), ("Costo Unit.", True), ("Total", True)],
+            filas_cp_pdf,
+            [0.15, 0.41, 0.14, 0.15, 0.15],
+        )
+    else:
+        story.append(_p("Compras / Mercadería Ingresada", st_h2))
+        story.append(_p("No se registraron compras o reposiciones en este período.", st_small))
+
+    # Top Productos Vendidos
+    if datos["top_productos"]:
+        _tabla_simple(
+            "Productos Más Vendidos",
+            [("Producto", False), ("Unidades", True), ("Ingresos", True), ("Margen", True)],
+            [
+                [p["producto"], f"{fmt_cant(p['cantidad'])} {p['unidad']}", fmt_soles(p["ingresos"]), f"{p['margen_pct']:.1f}%"]
+                for p in datos["top_productos"]
+            ],
+            [0.50, 0.18, 0.18, 0.14],
+        )
+
+    # Detalles importantes y alertas
+    bullets_pdf = [f"- Total de productos activos con Stock 0 en tienda: {al['total_agotados_tienda']}"]
+    if al["agotados_vendidos_periodo"]:
+        noms = ", ".join(f"{x['producto']} (vend. {fmt_cant(x['vendido'])})" for x in al["agotados_vendidos_periodo"][:8])
+        bullets_pdf.insert(0, f"- Se quedaron en Stock 0 tras venderse: {noms}")
+    if al["costos_subidos"]:
+        noms_cs = ", ".join(
+            f"{c['producto']} ({fmt_soles(c['precio_compra_anterior'])} -> {fmt_soles(c['precio_compra_nuevo'])})"
+            for c in al["costos_subidos"][:6]
+        )
+        bullets_pdf.append(f"- Compras con subida de costo: {noms_cs}")
+    if al["faltantes_periodo"]:
+        noms_f = ", ".join(f"{f['nombre']} (Prio {f['prioridad']})" for f in al["faltantes_periodo"][:8])
+        bullets_pdf.append(f"- Faltantes anotados ({len(al['faltantes_periodo'])}): {noms_f}")
+    if al["consultas_periodo"]:
+        noms_q = ", ".join(f"{q['producto']} (x{q['veces']})" for q in al["consultas_periodo"][:8])
+        bullets_pdf.append(f"- Preguntaron y no hubo ({len(al['consultas_periodo'])}): {noms_q}")
+    if al["devoluciones_detalle"]:
+        bullets_pdf.append(f"- Devoluciones ({len(al['devoluciones_detalle'])}): {fmt_soles(k['devoluciones_tot'])}")
+    if al["n_anuladas"] > 0:
+        bullets_pdf.append(f"- Boletas anuladas: {al['n_anuladas']}")
+
+    box_al = Table([[([_p("Detalles Importantes y Alertas", ParagraphStyle("FAl", parent=st_th, textColor=colors.HexColor("#92400E")))] + [_p(b, st_body) for b in bullets_pdf])]], colWidths=[ancho_util])
+    box_al.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFFBEB")),
+                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#F59E0B")),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ]
+        )
+    )
+    story.append(Spacer(1, 0.25 * cm))
+    story.append(box_al)
+
+    def _pie_pagina(canvas_obj, doc_obj):
+        canvas_obj.saveState()
+        canvas_obj.setFont(font_reg, 7.5)
+        canvas_obj.setFillColor(colors.HexColor("#94A3B8"))
+        canvas_obj.drawString(1.5 * cm, 0.85 * cm, f"Ferretería Control | Rango: {datos['fecha_ini']} a {datos['fecha_fin']}")
+        canvas_obj.drawRightString(A4[0] - 1.5 * cm, 0.85 * cm, f"Página {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    doc.build(story, onFirstPage=_pie_pagina, onLaterPages=_pie_pagina)
+    buf.seek(0)
+    return nombre_pdf, buf.getvalue()
+
+
 def _limpiar_destinatarios(raw_to: str) -> list[str]:
     return [x.strip() for x in re.split(r"[,;]", str(raw_to or "")) if x.strip()]
 
@@ -1331,8 +2162,9 @@ def enviar_correo_informe(
     texto_plano: str,
     graficos: dict,
     config: dict,
+    pdf_adjunto: tuple[str, bytes] | None = None,
 ) -> str:
-    """Envía el informe HTML con imágenes inline por Resend API o SMTP (Gmail/Hotmail)."""
+    """Envía el informe HTML con imágenes inline y PDF adjunto por Resend API o SMTP."""
     destinatarios = _limpiar_destinatarios(config.get("email_to", ""))
     if not destinatarios:
         raise ValueError("Falta configurar EMAIL_TO con al menos un correo destinatario.")
@@ -1350,6 +2182,13 @@ def enviar_correo_informe(
                     "filename": f"{cid}.png",
                     "content": base64.b64encode(g_info["bytes"]).decode("ascii"),
                     "content_id": cid,
+                }
+            )
+        if pdf_adjunto and pdf_adjunto[0] and pdf_adjunto[1]:
+            attachments.append(
+                {
+                    "filename": pdf_adjunto[0],
+                    "content": base64.b64encode(pdf_adjunto[1]).decode("ascii"),
                 }
             )
         payload = {
@@ -1404,6 +2243,13 @@ def enviar_correo_informe(
                 subtype="png",
                 cid=f"<{cid}>",
                 filename=f"{cid}.png",
+            )
+        if pdf_adjunto and pdf_adjunto[0] and pdf_adjunto[1]:
+            msg.add_attachment(
+                pdf_adjunto[1],
+                maintype="application",
+                subtype="pdf",
+                filename=pdf_adjunto[0],
             )
 
         if smtp_port == 465:

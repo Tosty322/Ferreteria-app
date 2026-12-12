@@ -2,4 +2,5 @@ sqlalchemy
 psycopg[binary]
 pandas
 matplotlib
+reportlab
 google-genai
