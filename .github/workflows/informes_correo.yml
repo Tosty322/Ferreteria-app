@@ -1,4 +1,4 @@
-name: Informes Automáticos por Correo (Ferretería)
+name: Informes Automáticos por Correo (Pruebas dev)
 
 on:
   schedule:
@@ -32,8 +32,10 @@ jobs:
   generar-y-enviar:
     runs-on: ubuntu-latest
     steps:
-      - name: Descargar código del repositorio
+      - name: Descargar código del repositorio (rama de pruebas dev)
         uses: actions/checkout@v4
+        with:
+          ref: dev
 
       - name: Configurar Python 3.12
         uses: actions/setup-python@v5
