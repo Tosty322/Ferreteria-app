@@ -1,6 +1,13 @@
 import streamlit as st
 
-from modules.estilos import ICONOS_MENU, aplicar_estilos_oscuros, renderizar_topbar
+from modules.estilos import (
+    ICONOS_MENU,
+    TEMAS_VISUALES,
+    TEMA_POR_DEFECTO,
+    aplicar_tema,
+    renderizar_marca_sidebar,
+    renderizar_topbar,
+)
 from modules.utils import conectar_db, es_modo_local, mostrar_flash
 from modules.vistas_ia import vista_asistente_ia, vista_consultas_y_listas
 from modules.vistas_inventario import (
@@ -33,7 +40,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-aplicar_estilos_oscuros()
+st.session_state.setdefault("tema_visual", TEMA_POR_DEFECTO)
 
 conn = conectar_db()
 es_local = es_modo_local(conn)
@@ -88,17 +95,18 @@ def _seleccionar_gestion():
         st.session_state["radio_diarias"] = None
 
 
-st.sidebar.markdown(
-    """
-    <div class="sidebar-brand">
-        <p class="sidebar-brand-title">🛠️ Ferretería Control</p>
-        <p class="sidebar-brand-sub">Caja, Inventario y Pedidos IA</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
+renderizar_marca_sidebar(st.session_state.get("tema_visual", TEMA_POR_DEFECTO))
+st.sidebar.markdown('<div class="sidebar-section-label">Estilo Visual (Prueba)</div>', unsafe_allow_html=True)
+tema_sel = st.sidebar.selectbox(
+    "Estilo visual:",
+    list(TEMAS_VISUALES.keys()),
+    format_func=lambda k: TEMAS_VISUALES[k]["nombre"],
+    key="tema_visual",
+    label_visibility="collapsed",
 )
+aplicar_tema(tema_sel)
 if es_local:
-    st.sidebar.warning("🧪 **MODO LOCAL (Pruebas)** — No afecta Supabase ni la web en vivo.")
+    st.sidebar.warning("**MODO LOCAL (Pruebas)** — No afecta Supabase ni la web en vivo.")
 
 st.sidebar.markdown('<div class="sidebar-section-label">Operaciones Diarias</div>', unsafe_allow_html=True)
 st.sidebar.radio(
@@ -106,7 +114,7 @@ st.sidebar.radio(
     OPCIONES_DIARIAS,
     key="radio_diarias",
     on_change=_seleccionar_diarias,
-    format_func=lambda x: f"{ICONOS_MENU.get(x, '•')}  {x}",
+    format_func=lambda x: f"{ICONOS_MENU.get(x, '▪')}  {x}",
     label_visibility="collapsed",
 )
 
@@ -116,13 +124,13 @@ st.sidebar.radio(
     OPCIONES_GESTION,
     key="radio_gestion",
     on_change=_seleccionar_gestion,
-    format_func=lambda x: f"{ICONOS_MENU.get(x, '•')}  {x}",
+    format_func=lambda x: f"{ICONOS_MENU.get(x, '▪')}  {x}",
     label_visibility="collapsed",
 )
 
 menu = st.session_state["menu_actual"]
 
-renderizar_topbar(menu=menu, es_local=es_local)
+renderizar_topbar(menu=menu, es_local=es_local, tema_key=tema_sel)
 mostrar_flash()
 
 # --- ENRUTADOR DE VISTAS ---

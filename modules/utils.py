@@ -56,10 +56,17 @@ def mostrar_tabla(df, hide_index=True, use_container_width=True):
         return
     df_vista = df.reset_index(drop=True)
     try:
+        from modules.estilos import obtener_tema_actual
+
+        t = obtener_tema_actual()
+        c_odd = t.get("table_odd", "#111A2E")
+        c_even = t.get("table_even", "#1F304D")
+        c_txt = t.get("table_text", "#F8FAFC")
+
         def _estilo_zebra(fila):
             if fila.name % 2 == 1:
-                return ["background-color: #1F304D; color: #F8FAFC;"] * len(fila)
-            return ["background-color: #111A2E; color: #E2E8F0;"] * len(fila)
+                return [f"background-color: {c_even}; color: {c_txt};"] * len(fila)
+            return [f"background-color: {c_odd}; color: {c_txt};"] * len(fila)
 
         styler = df_vista.style.apply(_estilo_zebra, axis=1)
         st.dataframe(styler, use_container_width=use_container_width, hide_index=hide_index)

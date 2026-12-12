@@ -3,365 +3,687 @@ import streamlit as st
 from modules.utils import obtener_hora_peru
 
 ICONOS_MENU = {
-    "Registrar Venta (POS)": "🛒",
-    "Asistente IA (Voz y Boletas)": "🎙️",
-    "Control de Gastos": "💸",
-    "Modificar / Eliminar Gastos": "✏️",
-    "Resumen Diario": "📊",
-    "Reporte por Fechas / Mes": "📅",
-    "Productos Faltantes": "📝",
-    "Consultas y Listas de Compra (IA)": "🧠",
-    "Devoluciones": "🔄",
-    "Historial de Ventas": "🧾",
-    "Inventario Actual": "📦",
-    "Gestión de Proveedores": "🤝",
-    "Registrar Producto": "➕",
-    "Modificar Datos del Producto": "🛠️",
-    "Registrar Compra / Reposición": "📥",
-    "Historial de Compras": "📋",
-    "Actualizar Precios": "🏷️",
-    "Historial de Precios": "📈",
-    "Eliminar Producto": "🗑️",
+    "Registrar Venta (POS)": "▸",
+    "Asistente IA (Voz y Boletas)": "◈",
+    "Control de Gastos": "▪",
+    "Modificar / Eliminar Gastos": "◇",
+    "Resumen Diario": "▤",
+    "Reporte por Fechas / Mes": "▥",
+    "Productos Faltantes": "▣",
+    "Consultas y Listas de Compra (IA)": "◉",
+    "Devoluciones": "↺",
+    "Historial de Ventas": "≡",
+    "Inventario Actual": "▦",
+    "Gestión de Proveedores": "◈",
+    "Registrar Producto": "✚",
+    "Modificar Datos del Producto": "◇",
+    "Registrar Compra / Reposición": "▾",
+    "Historial de Compras": "≡",
+    "Actualizar Precios": "◆",
+    "Historial de Precios": "▴",
+    "Eliminar Producto": "×",
+}
+
+TEMA_POR_DEFECTO = "taller_industrial"
+
+TEMAS_VISUALES = {
+    "taller_industrial": {
+        "nombre": "1. Taller Industrial (Carbón & Amarillo)",
+        "subtitulo": "Acero mate y lectura de mostrador",
+        "es_oscuro": True,
+        "google_fonts": "Barlow:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600;700",
+        "font_sans": "'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        "font_mono": "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace",
+        "bg": "#151513",
+        "sidebar_bg": "#10100E",
+        "surface": "#1D1D1A",
+        "surface_alt": "#252520",
+        "border": "#33332D",
+        "border_width": "1px",
+        "accent": "#EAB308",
+        "accent_hover": "#FACC15",
+        "accent_text": "#141412",
+        "accent_soft": "rgba(234, 179, 8, 0.14)",
+        "accent_selected_text": "#FDE047",
+        "text": "#F4F3EE",
+        "text_muted": "#A3A196",
+        "input_bg": "#171714",
+        "radius": "5px",
+        "radius_sm": "4px",
+        "shadow": "none",
+        "table_odd": "#1B1B18",
+        "table_even": "#242420",
+        "table_text": "#F4F3EE",
+        "status_prod_bg": "rgba(34, 197, 94, 0.14)",
+        "status_prod_border": "#22C55E",
+        "status_prod_text": "#86EFAC",
+        "status_local_bg": "rgba(234, 179, 8, 0.14)",
+        "status_local_border": "#EAB308",
+        "status_local_text": "#FDE047",
+    },
+    "mostrador_clasico": {
+        "nombre": "2. Mostrador Clásico (Papel & Terracota)",
+        "subtitulo": "Claro cálido para luz de tienda",
+        "es_oscuro": False,
+        "google_fonts": "IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700",
+        "font_sans": "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        "font_mono": "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace",
+        "bg": "#F4F0E8",
+        "sidebar_bg": "#EAE4D7",
+        "surface": "#FFFDF9",
+        "surface_alt": "#F7F3EA",
+        "border": "#D4CCC0",
+        "border_width": "1px",
+        "accent": "#B8431B",
+        "accent_hover": "#9A3412",
+        "accent_text": "#FFFDF9",
+        "accent_soft": "rgba(184, 67, 27, 0.10)",
+        "accent_selected_text": "#9A3412",
+        "text": "#1C1917",
+        "text_muted": "#5C564E",
+        "input_bg": "#FFFFFF",
+        "radius": "7px",
+        "radius_sm": "5px",
+        "shadow": "0 1px 3px rgba(28, 25, 23, 0.06)",
+        "table_odd": "#FFFDF9",
+        "table_even": "#F2ECE1",
+        "table_text": "#1C1917",
+        "status_prod_bg": "rgba(21, 128, 61, 0.10)",
+        "status_prod_border": "#15803D",
+        "status_prod_text": "#166534",
+        "status_local_bg": "rgba(180, 83, 9, 0.10)",
+        "status_local_border": "#B45309",
+        "status_local_text": "#92400E",
+    },
+    "neo_editorial": {
+        "nombre": "3. Neo-Editorial Gráfico (Cemento & Tinta)",
+        "subtitulo": "Alto contraste con trazos definidos",
+        "es_oscuro": False,
+        "google_fonts": "Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700",
+        "font_sans": "'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        "font_mono": "'Space Mono', ui-monospace, SFMono-Regular, monospace",
+        "bg": "#ECE9E2",
+        "sidebar_bg": "#E1DDD4",
+        "surface": "#FFFFFF",
+        "surface_alt": "#F6F4EE",
+        "border": "#141414",
+        "border_width": "2px",
+        "accent": "#1D4ED8",
+        "accent_hover": "#1E40AF",
+        "accent_text": "#FFFFFF",
+        "accent_soft": "#DBEAFE",
+        "accent_selected_text": "#1E3A8A",
+        "text": "#111111",
+        "text_muted": "#444444",
+        "input_bg": "#FFFFFF",
+        "radius": "2px",
+        "radius_sm": "2px",
+        "shadow": "3px 3px 0px #141414",
+        "table_odd": "#FFFFFF",
+        "table_even": "#F2EFE8",
+        "table_text": "#111111",
+        "status_prod_bg": "#DCFCE7",
+        "status_prod_border": "#141414",
+        "status_prod_text": "#14532D",
+        "status_local_bg": "#FEF3C7",
+        "status_local_border": "#141414",
+        "status_local_text": "#78350F",
+    },
+    "erp_minimalista": {
+        "nombre": "4. ERP Ejecutivo (Blanco & Verde Bosque)",
+        "subtitulo": "Sobrio, limpio y corporativo",
+        "es_oscuro": False,
+        "google_fonts": "DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700",
+        "font_sans": "'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        "font_mono": "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
+        "bg": "#F8F9FA",
+        "sidebar_bg": "#FFFFFF",
+        "surface": "#FFFFFF",
+        "surface_alt": "#F3F4F6",
+        "border": "#E5E7EB",
+        "border_width": "1px",
+        "accent": "#0F5132",
+        "accent_hover": "#0B3D26",
+        "accent_text": "#FFFFFF",
+        "accent_soft": "rgba(15, 81, 50, 0.09)",
+        "accent_selected_text": "#0F5132",
+        "text": "#111827",
+        "text_muted": "#6B7280",
+        "input_bg": "#FFFFFF",
+        "radius": "8px",
+        "radius_sm": "6px",
+        "shadow": "0 1px 2px rgba(17, 24, 39, 0.05)",
+        "table_odd": "#FFFFFF",
+        "table_even": "#F3F4F6",
+        "table_text": "#111827",
+        "status_prod_bg": "rgba(15, 81, 50, 0.10)",
+        "status_prod_border": "#0F5132",
+        "status_prod_text": "#0F5132",
+        "status_local_bg": "rgba(217, 119, 6, 0.10)",
+        "status_local_border": "#D97706",
+        "status_local_text": "#92400E",
+    },
 }
 
 
-def aplicar_estilos_oscuros():
-    st.markdown(
-        """
+def obtener_tema_actual(tema_key: str | None = None) -> dict:
+    """Retorna la configuración de estilo del tema elegido o el tema por defecto."""
+    clave = tema_key
+    if not clave:
+        try:
+            clave = st.session_state.get("tema_visual", TEMA_POR_DEFECTO)
+        except Exception:
+            clave = TEMA_POR_DEFECTO
+    return TEMAS_VISUALES.get(clave, TEMAS_VISUALES[TEMA_POR_DEFECTO])
+
+
+def _construir_css_tema(t: dict) -> str:
+    """Genera CSS completo respetando tema oscuro o claro con contraste garantizado."""
+    color_scheme = "dark" if t["es_oscuro"] else "light"
+    alert_bg = t["surface_alt"]
+    btn_sec_bg = t["surface"] if not t["es_oscuro"] else t["surface_alt"]
+    btn_sec_hover = t["surface_alt"] if not t["es_oscuro"] else t["border"]
+    header_icon_color = t["text"]
+
+    return f"""
         <style>
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family={t["google_fonts"]}&display=swap');
 
-        html, body, [class*="css"] {
-            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-        }
+        :root {{
+            --ferre-bg: {t["bg"]};
+            --ferre-surface: {t["surface"]};
+            --ferre-accent: {t["accent"]};
+            --ferre-mono: {t["font_mono"]};
+        }}
 
-        /* Fondo principal oscuro y espaciado superior limpio */
-        .stApp {
-            background-color: #0B1120;
-            color: #F1F5F9;
-        }
-        header[data-testid="stHeader"] {
+        html, body, .stApp {{
+            color-scheme: {color_scheme};
+            font-family: {t["font_sans"]};
+        }}
+
+        .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+            background-color: {t["bg"]} !important;
+            color: {t["text"]} !important;
+        }}
+
+        header[data-testid="stHeader"] {{
             background: transparent !important;
-        }
-        .block-container {
-            padding-top: 3.4rem !important;
+        }}
+        header[data-testid="stHeader"] button,
+        [data-testid="stSidebarCollapsedControl"] button,
+        [data-testid="collapsedControl"] button {{
+            color: {header_icon_color} !important;
+        }}
+        header[data-testid="stHeader"] svg,
+        [data-testid="stSidebarCollapsedControl"] svg,
+        [data-testid="collapsedControl"] svg {{
+            fill: {header_icon_color} !important;
+            color: {header_icon_color} !important;
+        }}
+
+        .block-container {{
+            padding-top: 3.1rem !important;
             padding-bottom: 2.5rem !important;
             max-width: 1320px;
-        }
+        }}
 
         /* Ocultar botón Deploy distractor */
-        .stDeployButton, [data-testid="stAppDeployButton"] {
+        .stDeployButton, [data-testid="stAppDeployButton"] {{
             display: none !important;
-        }
+        }}
 
-        /* Banner superior oscuro con acento naranja */
-        .ferre-topbar {
-            background: linear-gradient(135deg, #131C31 0%, #19243D 100%);
-            border: 1px solid #24324B;
-            border-left: 5px solid #F97316;
-            border-radius: 14px;
-            padding: 1rem 1.35rem;
-            margin-bottom: 1.25rem;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        /* Tipografía base y contraste seguro sobre tema oscuro o claro */
+        [data-testid="stAppViewContainer"] p,
+        [data-testid="stAppViewContainer"] li,
+        [data-testid="stAppViewContainer"] label,
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li {{
+            color: {t["text"]};
+        }}
+        [data-testid="stCaptionContainer"],
+        [data-testid="stCaptionContainer"] p {{
+            color: {t["text_muted"]} !important;
+        }}
+        h1, h2, h3, h4 {{
+            color: {t["text"]} !important;
+            font-family: {t["font_sans"]} !important;
+            letter-spacing: -0.02em;
+        }}
+        h2 {{
+            font-size: 1.38rem !important;
+            font-weight: 700 !important;
+        }}
+        h3 {{
+            font-size: 1.06rem !important;
+            font-weight: 700 !important;
+        }}
+        code, .ferre-mono {{
+            font-family: {t["font_mono"]} !important;
+        }}
+
+        /* Encabezado arquitectónico de página */
+        .ferre-topbar {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]};
+            border-left: 5px solid {t["accent"]};
+            border-radius: {t["radius"]};
+            padding: 0.9rem 1.25rem;
+            margin-bottom: 1.15rem;
+            box-shadow: {t["shadow"]};
             display: flex;
             align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
             gap: 0.75rem;
-        }
-        .ferre-topbar-title {
-            font-size: 1.35rem;
+        }}
+        .ferre-topbar-title {{
+            font-size: 1.28rem;
             font-weight: 800;
-            color: #F8FAFC;
-            margin: 0;
+            color: {t["text"]} !important;
+            margin: 0 !important;
             letter-spacing: -0.02em;
-        }
-        .ferre-topbar-sub {
-            font-size: 0.84rem;
-            color: #94A3B8;
-            margin: 0.15rem 0 0 0;
-        }
-        .ferre-badges {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }}
+        .ferre-topbar-mark {{
+            color: {t["accent"]};
+            font-family: {t["font_mono"]};
+            font-weight: 700;
+        }}
+        .ferre-topbar-sub {{
+            font-size: 0.80rem;
+            color: {t["text_muted"]} !important;
+            margin: 0.15rem 0 0 0 !important;
+        }}
+        .ferre-badges {{
             display: flex;
             align-items: center;
             gap: 0.5rem;
             flex-wrap: wrap;
-        }
-        .ferre-pill {
+        }}
+        .ferre-pill {{
             display: inline-flex;
             align-items: center;
-            gap: 0.35rem;
-            padding: 0.32rem 0.75rem;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            border: 1px solid #334155;
-            background: #1E293B;
-            color: #E2E8F0;
-        }
-        .ferre-pill-local {
-            background: rgba(245, 158, 11, 0.15);
-            border-color: #F59E0B;
-            color: #FCD34D;
-        }
-        .ferre-pill-prod {
-            background: rgba(34, 197, 94, 0.15);
-            border-color: #22C55E;
-            color: #86EFAC;
-        }
-
-        /* Sidebar oscura con marca y navegación */
-        [data-testid="stSidebar"] {
-            background-color: #0F172A !important;
-            border-right: 1px solid #1E293B;
-        }
-        [data-testid="stSidebar"] .block-container {
-            padding-top: 1rem !important;
-        }
-        .sidebar-brand {
-            background: linear-gradient(135deg, #1E293B 0%, #172554 100%);
-            color: #FFFFFF;
-            border: 1px solid #334155;
-            border-top: 3px solid #F97316;
-            border-radius: 14px;
-            padding: 0.95rem 1rem;
-            margin-bottom: 0.75rem;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-        }
-        .sidebar-brand-title {
-            font-size: 1.05rem;
-            font-weight: 800;
-            letter-spacing: -0.01em;
-            margin: 0;
-            color: #F8FAFC;
-        }
-        .sidebar-brand-sub {
+            gap: 0.4rem;
+            padding: 0.28rem 0.7rem;
+            border-radius: {t["radius_sm"]};
+            font-family: {t["font_mono"]};
             font-size: 0.75rem;
-            color: #94A3B8;
-            margin: 0.2rem 0 0 0;
-        }
-        .sidebar-section-label {
-            font-size: 0.7rem;
+            font-weight: 600;
+            border: {t["border_width"]} solid {t["border"]};
+            background: {t["surface_alt"]};
+            color: {t["text"]};
+        }}
+        .ferre-pill-local {{
+            background: {t["status_local_bg"]};
+            border-color: {t["status_local_border"]};
+            color: {t["status_local_text"]};
+        }}
+        .ferre-pill-prod {{
+            background: {t["status_prod_bg"]};
+            border-color: {t["status_prod_border"]};
+            color: {t["status_prod_text"]};
+        }}
+        .ferre-dot {{
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: currentColor;
+            display: inline-block;
+        }}
+
+        /* Barra lateral y tarjeta de marca propia */
+        [data-testid="stSidebar"] {{
+            background-color: {t["sidebar_bg"]} !important;
+            border-right: {t["border_width"]} solid {t["border"]};
+        }}
+        [data-testid="stSidebar"] .block-container {{
+            padding-top: 0.85rem !important;
+        }}
+        .sidebar-brand {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]};
+            border-top: 4px solid {t["accent"]};
+            border-radius: {t["radius"]};
+            padding: 0.85rem 0.95rem;
+            margin-bottom: 0.65rem;
+            box-shadow: {t["shadow"]};
+            display: flex;
+            align-items: center;
+            gap: 0.7rem;
+        }}
+        .sidebar-brand-title {{
+            font-size: 0.98rem;
+            font-weight: 800;
+            letter-spacing: 0.01em;
+            margin: 0 !important;
+            color: {t["text"]} !important;
+            line-height: 1.2;
+        }}
+        .sidebar-brand-sub {{
+            font-size: 0.73rem;
+            color: {t["text_muted"]} !important;
+            margin: 0.18rem 0 0 0 !important;
+            line-height: 1.2;
+        }}
+        .sidebar-section-label {{
+            font-family: {t["font_mono"]};
+            font-size: 0.68rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.08em;
-            color: #94A3B8;
-            margin: 0.85rem 0 0.35rem 0.25rem;
-        }
+            color: {t["text_muted"]};
+            margin: 0.8rem 0 0.3rem 0.2rem;
+        }}
 
-        /* Radios de navegación en modo oscuro */
-        [data-testid="stSidebar"] [data-testid="stRadio"] > div[role="radiogroup"] {
-            gap: 0.22rem;
-        }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label {
+        /* Navegación del menú lateral */
+        [data-testid="stSidebar"] [data-testid="stRadio"] > div[role="radiogroup"] {{
+            gap: 0.2rem;
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label {{
             width: 100%;
-            padding: 0.5rem 0.72rem;
-            border-radius: 10px;
+            padding: 0.46rem 0.68rem;
+            border-radius: {t["radius_sm"]};
             border: 1px solid transparent;
-            transition: all 0.15s ease;
+            transition: background-color 0.12s ease, border-color 0.12s ease;
             cursor: pointer;
             margin-bottom: 0 !important;
-        }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label p {
-            font-size: 0.88rem !important;
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label p {{
+            font-size: 0.86rem !important;
             font-weight: 500 !important;
-            color: #CBD5E1 !important;
-        }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
-            background-color: rgba(249, 115, 22, 0.10);
-            border-color: rgba(249, 115, 22, 0.35);
-        }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
-            background-color: rgba(249, 115, 22, 0.16);
-            border-color: rgba(249, 115, 22, 0.55);
-            border-left: 4px solid #F97316;
-        }
-        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p {
-            color: #FDBA74 !important;
+            color: {t["text_muted"]} !important;
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {{
+            background-color: {t["accent_soft"]};
+            border-color: {t["border"]};
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:hover p {{
+            color: {t["text"]} !important;
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {{
+            background-color: {t["accent_soft"]};
+            border: {t["border_width"]} solid {t["accent"]};
+            border-left: 4px solid {t["accent"]};
+        }}
+        [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p {{
+            color: {t["accent_selected_text"]} !important;
             font-weight: 700 !important;
-        }
+        }}
 
-        /* Tarjetas de métricas KPI oscuras */
-        [data-testid="stMetric"] {
-            background-color: #131C31;
-            border: 1px solid #24324B;
-            border-radius: 14px;
-            padding: 0.85rem 0.95rem;
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
-            transition: transform 0.15s ease, border-color 0.15s ease;
-        }
-        [data-testid="stMetric"]:hover {
-            transform: translateY(-1px);
-            border-color: #3B4F73;
-        }
-        [data-testid="stMetricLabel"] p {
-            font-size: 0.76rem !important;
-            font-weight: 600 !important;
-            color: #94A3B8 !important;
+        /* Tarjetas KPI con tipografía numérica de caja registradora */
+        [data-testid="stMetric"] {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]};
+            border-radius: {t["radius"]};
+            padding: 0.8rem 0.92rem;
+            box-shadow: {t["shadow"]};
+        }}
+        [data-testid="stMetricLabel"] p {{
+            font-size: 0.74rem !important;
+            font-weight: 700 !important;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: {t["text_muted"]} !important;
             white-space: normal !important;
             line-height: 1.25 !important;
-        }
-        [data-testid="stMetricValue"] {
-            font-size: 1.32rem !important;
+        }}
+        [data-testid="stMetricValue"] {{
+            font-family: {t["font_mono"]} !important;
+            font-size: 1.28rem !important;
             line-height: 1.25 !important;
             font-variant-numeric: tabular-nums;
-            font-weight: 800 !important;
-            color: #F8FAFC !important;
+            font-weight: 700 !important;
+            color: {t["text"]} !important;
             letter-spacing: -0.02em;
-        }
+        }}
         [data-testid="stMetricValue"] > div,
-        [data-testid="stMetricDelta"] > div {
+        [data-testid="stMetricDelta"] > div {{
             overflow: visible !important;
             text-overflow: clip !important;
             white-space: normal !important;
-        }
+        }}
 
-        /* Formularios, expanders y contenedores con borde oscuros */
-        [data-testid="stForm"] {
-            background-color: #131C31;
-            border: 1px solid #24324B;
-            border-radius: 14px;
-            padding: 1.25rem;
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
-        }
-        [data-testid="stVerticalBlockBorderWrapper"] {
-            background-color: #131C31;
-            border-radius: 14px !important;
-            border-color: #24324B !important;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-        }
-        [data-testid="stExpander"] {
-            background-color: #131C31;
-            border: 1px solid #24324B !important;
-            border-radius: 14px !important;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+        /* Formularios, expanders y contenedores */
+        [data-testid="stForm"] {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]};
+            border-radius: {t["radius"]};
+            padding: 1.15rem;
+            box-shadow: {t["shadow"]};
+        }}
+        [data-testid="stVerticalBlockBorderWrapper"] {{
+            background-color: {t["surface"]};
+            border-radius: {t["radius"]} !important;
+            border: {t["border_width"]} solid {t["border"]} !important;
+            box-shadow: {t["shadow"]};
+        }}
+        [data-testid="stExpander"] {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]} !important;
+            border-radius: {t["radius"]} !important;
+            box-shadow: {t["shadow"]};
             overflow: hidden;
-        }
-
-        /* Pestañas modernas en oscuro */
-        .stTabs [data-baseweb="tab-list"] {
-            gap: 0.4rem;
-            background-color: #0F172A;
-            padding: 0.35rem;
-            border-radius: 12px;
-            border: 1px solid #1E293B;
-        }
-        .stTabs [data-baseweb="tab"] {
-            border-radius: 9px !important;
-            padding: 0.5rem 1rem !important;
+        }}
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary p {{
+            color: {t["text"]} !important;
             font-weight: 600 !important;
-            color: #94A3B8 !important;
+        }}
+
+        /* Pestañas limpias */
+        .stTabs [data-baseweb="tab-list"] {{
+            gap: 0.35rem;
+            background-color: {t["surface_alt"]};
+            padding: 0.3rem;
+            border-radius: {t["radius"]};
+            border: {t["border_width"]} solid {t["border"]};
+        }}
+        .stTabs [data-baseweb="tab"] {{
+            border-radius: {t["radius_sm"]} !important;
+            padding: 0.45rem 0.95rem !important;
+            font-weight: 600 !important;
+            color: {t["text_muted"]} !important;
             border: none !important;
-        }
-        .stTabs [aria-selected="true"] {
-            background-color: #1E293B !important;
-            color: #FB923C !important;
-            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
-        }
-        .stTabs [data-baseweb="tab-highlight"] {
+        }}
+        .stTabs [data-baseweb="tab"] p {{
+            color: inherit !important;
+        }}
+        .stTabs [aria-selected="true"] {{
+            background-color: {t["surface"]} !important;
+            color: {t["accent_selected_text"]} !important;
+            border: 1px solid {t["border"]} !important;
+            font-weight: 700 !important;
+        }}
+        .stTabs [data-baseweb="tab-highlight"] {{
             display: none !important;
-        }
+        }}
 
-        /* Botones amigables y visibles */
-        .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
-            border-radius: 10px !important;
+        /* Botones primarios y secundarios (sin degradados de IA) */
+        .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {{
+            border-radius: {t["radius_sm"]} !important;
             font-weight: 600 !important;
-            padding: 0.48rem 1rem !important;
-            transition: all 0.15s ease !important;
-        }
-        .stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] > button[kind="primary"] {
-            background: linear-gradient(135deg, #F97316 0%, #EA580C 100%) !important;
-            border: none !important;
-            color: #FFFFFF !important;
-            box-shadow: 0 2px 8px rgba(249, 115, 22, 0.35);
-        }
-        .stButton > button[kind="primary"]:hover, [data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
-            filter: brightness(1.08);
-            transform: translateY(-1px);
-        }
+            padding: 0.46rem 0.95rem !important;
+            transition: background-color 0.12s ease, transform 0.1s ease !important;
+        }}
+        .stButton > button[kind="secondary"],
+        .stButton > button:not([kind="primary"]),
+        .stDownloadButton > button,
+        [data-testid="stFormSubmitButton"] > button:not([kind="primary"]) {{
+            background-color: {btn_sec_bg} !important;
+            color: {t["text"]} !important;
+            border: {t["border_width"]} solid {t["border"]} !important;
+            box-shadow: none !important;
+        }}
+        .stButton > button[kind="secondary"]:hover,
+        .stButton > button:not([kind="primary"]):hover,
+        .stDownloadButton > button:hover {{
+            background-color: {btn_sec_hover} !important;
+            border-color: {t["accent"]} !important;
+        }}
+        .stButton > button[kind="secondary"] p,
+        .stButton > button:not([kind="primary"]) p,
+        .stDownloadButton > button p {{
+            color: {t["text"]} !important;
+        }}
+        .stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] > button[kind="primary"] {{
+            background: {t["accent"]} !important;
+            border: {t["border_width"]} solid {t["accent"]} !important;
+            color: {t["accent_text"]} !important;
+            box-shadow: {t["shadow"]} !important;
+        }}
+        .stButton > button[kind="primary"] p,
+        [data-testid="stFormSubmitButton"] > button[kind="primary"] p {{
+            color: {t["accent_text"]} !important;
+            font-weight: 700 !important;
+        }}
+        .stButton > button[kind="primary"]:hover, [data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {{
+            background: {t["accent_hover"]} !important;
+            border-color: {t["accent_hover"]} !important;
+        }}
 
-        /* Inputs, desplegables y tablas con bandas horizontales alternas */
-        .stTextInput input, .stNumberInput input, .stTextArea textarea, [data-baseweb="select"] > div {
-            border-radius: 10px !important;
-        }
-        [data-testid="stDataFrame"] {
-            border-radius: 12px;
-            overflow: hidden;
-            border: 1px solid #2A3C5C;
-            background-color: #111A2E;
-        }
+        /* Inputs, números, fechas y selectboxes legibles en claro y oscuro */
+        .stTextInput input,
+        .stNumberInput input,
+        .stTextArea textarea,
+        .stDateInput input,
+        [data-baseweb="input"],
+        [data-baseweb="base-input"],
+        [data-baseweb="select"] > div {{
+            background-color: {t["input_bg"]} !important;
+            color: {t["text"]} !important;
+            border-color: {t["border"]} !important;
+            border-radius: {t["radius_sm"]} !important;
+        }}
+        [data-baseweb="select"] span,
+        [data-baseweb="select"] input,
+        [data-baseweb="select"] div {{
+            color: {t["text"]} !important;
+        }}
+        [data-baseweb="select"] svg {{
+            fill: {t["text_muted"]} !important;
+            color: {t["text_muted"]} !important;
+        }}
+        [data-testid="stNumberInputStepUp"],
+        [data-testid="stNumberInputStepDown"] {{
+            background-color: {t["surface_alt"]} !important;
+            color: {t["text"]} !important;
+            border-color: {t["border"]} !important;
+        }}
 
-        /* Desplegables (selectbox): bandas alternas y línea divisoria entre cada producto */
-        [role="listbox"] [role="option"] {
-            border-bottom: 1px solid #263654 !important;
-            padding-top: 0.45rem !important;
-            padding-bottom: 0.45rem !important;
-        }
-        [role="listbox"] [role="option"]:nth-child(odd) {
-            background-color: #111A2E !important;
-        }
-        [role="listbox"] [role="option"]:nth-child(even) {
-            background-color: #1D2D49 !important;
-        }
+        /* Desplegables abiertos */
+        [data-baseweb="popover"],
+        [role="listbox"] {{
+            background-color: {t["surface"]} !important;
+            border: {t["border_width"]} solid {t["border"]} !important;
+            border-radius: {t["radius_sm"]} !important;
+        }}
+        [role="listbox"] [role="option"] {{
+            border-bottom: 1px solid {t["border"]} !important;
+            color: {t["table_text"]} !important;
+            padding-top: 0.42rem !important;
+            padding-bottom: 0.42rem !important;
+        }}
+        [role="listbox"] [role="option"]:nth-child(odd) {{
+            background-color: {t["table_odd"]} !important;
+        }}
+        [role="listbox"] [role="option"]:nth-child(even) {{
+            background-color: {t["table_even"]} !important;
+        }}
         [role="listbox"] [role="option"]:hover,
-        [role="listbox"] [role="option"][aria-selected="true"] {
-            background-color: rgba(249, 115, 22, 0.24) !important;
-        }
+        [role="listbox"] [role="option"][aria-selected="true"] {{
+            background-color: {t["accent_soft"]} !important;
+            color: {t["text"]} !important;
+        }}
 
-        /* Listas de tarjetas y desplegables consecutivos con tonos alternos */
-        [data-testid="stVerticalBlock"] > div:nth-child(odd) > [data-testid="stVerticalBlockBorderWrapper"] {
-            background-color: #111A2E !important;
-            border-left: 3px solid #334155 !important;
-        }
-        [data-testid="stVerticalBlock"] > div:nth-child(even) > [data-testid="stVerticalBlockBorderWrapper"] {
-            background-color: #1B2942 !important;
-            border-left: 3px solid #F97316 !important;
-        }
-        [data-testid="stVerticalBlock"] > div:nth-child(odd) [data-testid="stExpander"] {
-            background-color: #111A2E !important;
-            border-left: 3px solid #334155 !important;
-        }
-        [data-testid="stVerticalBlock"] > div:nth-child(even) [data-testid="stExpander"] {
-            background-color: #1B2942 !important;
-            border-left: 3px solid #F97316 !important;
-        }
+        /* Alertas y file uploader */
+        [data-testid="stAlert"] {{
+            background-color: {alert_bg} !important;
+            border: {t["border_width"]} solid {t["border"]} !important;
+            border-radius: {t["radius"]} !important;
+            color: {t["text"]} !important;
+        }}
+        [data-testid="stFileUploaderDropzone"] {{
+            background-color: {t["surface_alt"]} !important;
+            border: 1px dashed {t["border"]} !important;
+            border-radius: {t["radius"]} !important;
+        }}
 
-        /* Títulos de sección nítidos */
-        h1, h2, h3 {
-            color: #F8FAFC !important;
-            letter-spacing: -0.015em;
-        }
-        h2 {
-            font-size: 1.35rem !important;
-            font-weight: 700 !important;
-        }
-        h3 {
-            font-size: 1.05rem !important;
-            font-weight: 700 !important;
-        }
+        /* Tablas de datos */
+        [data-testid="stDataFrame"] {{
+            border-radius: {t["radius"]};
+            overflow: hidden;
+            border: {t["border_width"]} solid {t["border"]};
+            background-color: {t["surface"]};
+        }}
+
+        /* Tarjetas consecutivas con ligera diferenciación */
+        [data-testid="stVerticalBlock"] > div:nth-child(odd) > [data-testid="stVerticalBlockBorderWrapper"] {{
+            background-color: {t["surface"]} !important;
+            border-left: 3px solid {t["border"]} !important;
+        }}
+        [data-testid="stVerticalBlock"] > div:nth-child(even) > [data-testid="stVerticalBlockBorderWrapper"] {{
+            background-color: {t["surface_alt"]} !important;
+            border-left: 3px solid {t["accent"]} !important;
+        }}
         </style>
+        """
+
+
+def aplicar_tema(tema_key: str | None = None):
+    """Inyecta el CSS correspondiente al tema visual seleccionado."""
+    t = obtener_tema_actual(tema_key)
+    st.markdown(_construir_css_tema(t), unsafe_allow_html=True)
+
+
+def aplicar_estilos_oscuros():
+    """Alias retrocompatible que aplica el tema activo."""
+    aplicar_tema()
+
+
+def renderizar_marca_sidebar(tema_key: str | None = None):
+    """Renderiza el emblema SVG geométrico y título de la tienda en la barra lateral."""
+    t = obtener_tema_actual(tema_key)
+    svg_logo = (
+        f'<svg width="34" height="34" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">'
+        f'<polygon points="18,2 32,10 32,26 18,34 4,26 4,10" fill="{t["accent"]}" />'
+        f'<circle cx="18" cy="18" r="6" fill="{t["surface"]}" />'
+        f'<rect x="16.2" y="8" width="3.6" height="5" fill="{t["surface"]}" rx="1"/>'
+        f'</svg>'
+    )
+    st.sidebar.markdown(
+        f"""
+        <div class="sidebar-brand">
+            <div>{svg_logo}</div>
+            <div>
+                <p class="sidebar-brand-title">FERRETERÍA</p>
+                <p class="sidebar-brand-sub">Mostrador e Inventario</p>
+            </div>
+        </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def renderizar_topbar(menu: str, es_local: bool):
+def renderizar_topbar(menu: str, es_local: bool, tema_key: str | None = None):
     ahora_pe = obtener_hora_peru()
+    marca = ICONOS_MENU.get(menu, "▪")
     badge_entorno = (
-        '<span class="ferre-pill ferre-pill-local">🧪 Modo Local (Pruebas)</span>'
+        '<span class="ferre-pill ferre-pill-local"><span class="ferre-dot"></span> Modo Local</span>'
         if es_local
-        else '<span class="ferre-pill ferre-pill-prod">☁️ Supabase en vivo</span>'
+        else '<span class="ferre-pill ferre-pill-prod"><span class="ferre-dot"></span> Supabase en vivo</span>'
     )
 
     st.markdown(
         f"""
         <div class="ferre-topbar">
             <div>
-                <p class="ferre-topbar-title">{ICONOS_MENU.get(menu, '🛠️')} {menu}</p>
-                <p class="ferre-topbar-sub">Sistema de Control y Ventas — Ferretería</p>
+                <p class="ferre-topbar-title"><span class="ferre-topbar-mark">{marca}</span> {menu}</p>
+                <p class="ferre-topbar-sub">Control operativo de caja, stock y reposición</p>
             </div>
             <div class="ferre-badges">
-                <span class="ferre-pill">📅 {ahora_pe.strftime('%d/%m/%Y • %H:%M')}</span>
+                <span class="ferre-pill">{ahora_pe.strftime('%d/%m/%Y · %H:%M')}</span>
                 {badge_entorno}
             </div>
         </div>
