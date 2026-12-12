@@ -8,13 +8,89 @@ import io
 import json
 import re
 import smtplib
+import time
 import urllib.error
 import urllib.request
 
 import pandas as pd
 from sqlalchemy import text
 
-from modules.utils import fmt_cant, fmt_soles, rango_fechas_sql
+MODELOS_GEMINI_FALLBACK = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+)
+
+
+def fmt_soles(valor) -> str:
+    try:
+        return f"S/ {float(valor):,.2f}"
+    except (TypeError, ValueError):
+        return "S/ 0.00"
+
+
+def fmt_cant(valor) -> str:
+    try:
+        v = float(valor)
+        if v == int(v):
+            return f"{int(v):,}"
+        return f"{v:,.5f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "0"
+
+
+def rango_fechas_sql(fecha_ini, fecha_fin):
+    """Retorna (inicio_inclusivo, fin_exclusivo) en formato ISO compatible con SQLite y PostgreSQL."""
+    if hasattr(fecha_ini, "date"):
+        fecha_ini = fecha_ini.date()
+    if hasattr(fecha_fin, "date"):
+        fecha_fin = fecha_fin.date()
+    if fecha_fin < fecha_ini:
+        fecha_ini, fecha_fin = fecha_fin, fecha_ini
+    ini_str = fecha_ini.strftime("%Y-%m-%d 00:00:00")
+    fin_sig_str = (fecha_fin + timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
+    return ini_str, fin_sig_str
+
+
+def _llamar_gemini_con_fallback(client, modelo, contents, config):
+    """Llama a Gemini con reintento breve y fallback entre modelos sin depender de streamlit."""
+    modelos_intentar = []
+    for m in (modelo, *MODELOS_GEMINI_FALLBACK):
+        if m and m not in modelos_intentar:
+            modelos_intentar.append(m)
+
+    ultimo_err = None
+    for idx, mod in enumerate(modelos_intentar):
+        intentos_mod = 2 if idx == 0 else 1
+        for intento in range(intentos_mod):
+            try:
+                return client.models.generate_content(
+                    model=mod,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                ultimo_err = exc
+                msg = str(exc or "").upper()
+                es_auth = any(
+                    tok in msg
+                    for tok in ("API_KEY_INVALID", "INVALID_ARGUMENT: API KEY", "PERMISSION_DENIED", "UNAUTHENTICATED", "401", "403")
+                )
+                es_reintentable = any(
+                    tok in msg
+                    for tok in (
+                        "503", "429", "500", "504", "UNAVAILABLE", "RESOURCE_EXHAUSTED",
+                        "OVERLOADED", "HIGH DEMAND", "TEMPORARILY", "DEADLINE_EXCEEDED", "NOT_FOUND", "404",
+                    )
+                )
+                if es_auth or not es_reintentable:
+                    raise
+                time.sleep(0.8 if intento + 1 < intentos_mod else 0.3)
+
+    raise RuntimeError(
+        f"Gemini temporalmente saturado tras probar {', '.join(modelos_intentar)}: {ultimo_err}"
+    ) from ultimo_err
 
 MESES_ES = {
     1: "Enero",
@@ -837,7 +913,6 @@ def generar_analisis_ia_informe(
     try:
         from google import genai
         from google.genai import types
-        from modules.ia_gemini import _generar_contenido_gemini
 
         k = datos["kpis"]
         comp = datos["comparativa"]
@@ -911,7 +986,7 @@ Devuelve SOLO un JSON válido con esta estructura exacta:
 No inventes cifras ni menciones alquileres o sueldos que no estén en los datos."""
 
         client = genai.Client(api_key=str(api_key).strip())
-        response = _generar_contenido_gemini(
+        response = _llamar_gemini_con_fallback(
             client,
             modelo,
             prompt,

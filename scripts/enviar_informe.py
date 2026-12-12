@@ -14,12 +14,12 @@ if str(REPO_ROOT) not in sys.path:
 from modules.informes_correo import (
     calcular_rango_periodo,
     enviar_correo_informe,
+    fmt_soles,
     generar_analisis_ia_informe,
     generar_graficos_informe,
     recopilar_datos_informe,
     renderizar_html_informe,
 )
-from modules.utils import fmt_soles
 
 
 def _normalizar_db_url(raw_url: str) -> str:
