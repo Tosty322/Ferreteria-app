@@ -1,0 +1,1347 @@
+import base64
+import calendar
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import make_msgid
+import html as html_lib
+import io
+import json
+import re
+import smtplib
+import urllib.error
+import urllib.request
+
+import pandas as pd
+from sqlalchemy import text
+
+from modules.utils import fmt_cant, fmt_soles, rango_fechas_sql
+
+MESES_ES = {
+    1: "Enero",
+    2: "Febrero",
+    3: "Marzo",
+    4: "Abril",
+    5: "Mayo",
+    6: "Junio",
+    7: "Julio",
+    8: "Agosto",
+    9: "Septiembre",
+    10: "Octubre",
+    11: "Noviembre",
+    12: "Diciembre",
+}
+
+DIAS_ES = {
+    0: "Lunes",
+    1: "Martes",
+    2: "Miércoles",
+    3: "Jueves",
+    4: "Viernes",
+    5: "Sábado",
+    6: "Domingo",
+}
+
+
+def obtener_ahora_peru() -> datetime:
+    """Retorna la fecha y hora actual en zona horaria Perú (UTC-5)."""
+    return datetime.now(timezone.utc) - timedelta(hours=5)
+
+
+def obtener_fecha_peru() -> date:
+    """Retorna la fecha calendario actual en Perú (UTC-5)."""
+    return obtener_ahora_peru().date()
+
+
+def calcular_rango_periodo(
+    tipo: str,
+    fecha_ref: date | None = None,
+    fecha_explicita: bool = False,
+) -> dict:
+    """Calcula el rango actual y el período anterior equivalente para diario/semanal/mensual."""
+    tipo_norm = str(tipo or "diario").strip().lower()
+    if tipo_norm not in ("diario", "semanal", "mensual"):
+        raise ValueError(f"Tipo de informe inválido: {tipo}")
+
+    d = fecha_ref or obtener_fecha_peru()
+
+    if tipo_norm == "diario":
+        ini = d
+        fin = d
+        prev_ini = d - timedelta(days=1)
+        prev_fin = prev_ini
+        dia_nombre = DIAS_ES.get(d.weekday(), "")
+        etiqueta = f"{dia_nombre} {d.strftime('%d/%m/%Y')}".strip()
+        etiqueta_prev = prev_ini.strftime("%d/%m/%Y")
+    elif tipo_norm == "semanal":
+        ini = d - timedelta(days=d.weekday())
+        fin = ini + timedelta(days=6)
+        prev_ini = ini - timedelta(days=7)
+        prev_fin = fin - timedelta(days=7)
+        etiqueta = f"Semana del {ini.strftime('%d/%m/%Y')} al {fin.strftime('%d/%m/%Y')}"
+        etiqueta_prev = f"{prev_ini.strftime('%d/%m')} - {prev_fin.strftime('%d/%m')}"
+    else:
+        if not fecha_explicita and d.day <= 3:
+            fin = d.replace(day=1) - timedelta(days=1)
+            ini = fin.replace(day=1)
+        else:
+            ini = d.replace(day=1)
+            ultimo_dia = calendar.monthrange(d.year, d.month)[1]
+            fin = d.replace(day=ultimo_dia)
+
+        prev_fin = ini - timedelta(days=1)
+        prev_ini = prev_fin.replace(day=1)
+        etiqueta = f"{MESES_ES.get(ini.month, '')} {ini.year}".strip()
+        etiqueta_prev = f"{MESES_ES.get(prev_ini.month, '')} {prev_ini.year}".strip()
+
+    return {
+        "tipo": tipo_norm,
+        "fecha_ini": ini,
+        "fecha_fin": fin,
+        "prev_ini": prev_ini,
+        "prev_fin": prev_fin,
+        "etiqueta_periodo": etiqueta,
+        "etiqueta_prev": etiqueta_prev,
+    }
+
+
+def _query_df(conn_or_engine, sql_str: str, params: dict | None = None) -> pd.DataFrame:
+    """Ejecuta un SELECT seguro y devuelve DataFrame usando Engine/Connection de SQLAlchemy."""
+    with conn_or_engine.connect() as c:
+        res = c.execute(text(sql_str), params or {})
+        cols = list(res.keys())
+        rows = res.fetchall()
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _cargar_metricas_basicas(engine, fecha_ini: date, fecha_fin: date) -> dict:
+    """Calcula ventas, costos, devoluciones, gastos, compras y detalle completo en un rango."""
+    ini_str, fin_sig_str = rango_fechas_sql(fecha_ini, fecha_fin)
+    params_rango = {"ini": ini_str, "fin_sig": fin_sig_str}
+
+    df_ventas = _query_df(
+        engine,
+        """
+        SELECT id, fecha_hora, total, metodo_pago, monto_yape, monto_efectivo
+        FROM ventas
+        WHERE (anulada IS NULL OR anulada = FALSE)
+          AND CAST(fecha_hora AS TEXT) >= :ini AND CAST(fecha_hora AS TEXT) < :fin_sig
+        ORDER BY fecha_hora DESC
+        """,
+        params_rango,
+    )
+    df_anuladas = _query_df(
+        engine,
+        """
+        SELECT id, fecha_hora, total
+        FROM ventas
+        WHERE anulada = TRUE
+          AND CAST(fecha_hora AS TEXT) >= :ini AND CAST(fecha_hora AS TEXT) < :fin_sig
+        """,
+        params_rango,
+    )
+    df_det = _query_df(
+        engine,
+        """
+        SELECT v.fecha_hora, dv.producto_id,
+               COALESCE(p.nombre, 'Producto eliminado') AS producto,
+               COALESCE(p.categoria, 'Otros') AS categoria,
+               COALESCE(p.unidad_medida, 'Unid.') AS unidad_medida,
+               COALESCE(p.stock, 0) AS stock_actual,
+               dv.cantidad, dv.subtotal,
+               COALESCE(dv.precio_compra, p.precio_compra, 0) AS costo_unitario
+        FROM detalle_ventas dv
+        JOIN ventas v ON dv.venta_id = v.id
+        LEFT JOIN productos p ON dv.producto_id = p.id
+        WHERE (v.anulada IS NULL OR v.anulada = FALSE)
+          AND CAST(v.fecha_hora AS TEXT) >= :ini AND CAST(v.fecha_hora AS TEXT) < :fin_sig
+        """,
+        params_rango,
+    )
+    df_gastos = _query_df(
+        engine,
+        """
+        SELECT id, fecha_hora, categoria, monto, metodo_pago, anotacion, registrado_por
+        FROM gastos
+        WHERE CAST(fecha_hora AS TEXT) >= :ini AND CAST(fecha_hora AS TEXT) < :fin_sig
+        ORDER BY fecha_hora DESC
+        """,
+        params_rango,
+    )
+    try:
+        df_dev = _query_df(
+            engine,
+            """
+            SELECT d.fecha_hora, d.cantidad, d.monto_reembolso, d.motivo, d.registrado_por,
+                   COALESCE(p.nombre, 'Producto') AS producto,
+                   COALESCE(p.precio_compra, 0) AS costo_prod
+            FROM devoluciones d
+            LEFT JOIN ventas v ON d.venta_id = v.id
+            LEFT JOIN productos p ON d.producto_id = p.id
+            WHERE (v.anulada IS NULL OR v.anulada = FALSE)
+              AND CAST(d.fecha_hora AS TEXT) >= :ini AND CAST(d.fecha_hora AS TEXT) < :fin_sig
+            ORDER BY d.fecha_hora DESC
+            """,
+            params_rango,
+        )
+    except Exception:
+        df_dev = pd.DataFrame()
+
+    df_compras = _query_df(
+        engine,
+        """
+        SELECT c.id, c.producto_id, c.cantidad, c.precio_compra_anterior, c.precio_compra_nuevo,
+               c.precio_venta_anterior, c.precio_venta_nuevo, c.costo_total, c.fecha_hora,
+               COALESCE(p.nombre, 'Producto') AS producto,
+               COALESCE(p.unidad_medida, 'Unid.') AS unidad_medida
+        FROM compras c
+        LEFT JOIN productos p ON c.producto_id = p.id
+        WHERE CAST(c.fecha_hora AS TEXT) >= :ini AND CAST(c.fecha_hora AS TEXT) < :fin_sig
+        ORDER BY c.fecha_hora DESC
+        """,
+        params_rango,
+    )
+
+    n_boletas = int(len(df_ventas))
+    n_anuladas = int(len(df_anuladas))
+    ventas_brutas = float(df_ventas["total"].fillna(0).sum()) if not df_ventas.empty else 0.0
+    v_efectivo = float(df_ventas["monto_efectivo"].fillna(0).sum()) if not df_ventas.empty else 0.0
+    v_yape = float(df_ventas["monto_yape"].fillna(0).sum()) if not df_ventas.empty else 0.0
+
+    devoluciones_tot = float(df_dev["monto_reembolso"].fillna(0).sum()) if not df_dev.empty else 0.0
+    costo_dev = (
+        float((df_dev["cantidad"].fillna(0) * df_dev["costo_prod"].fillna(0)).sum())
+        if not df_dev.empty
+        else 0.0
+    )
+
+    costo_bruto = (
+        float((df_det["cantidad"].fillna(0) * df_det["costo_unitario"].fillna(0)).sum())
+        if not df_det.empty
+        else 0.0
+    )
+    costo_mercaderia = max(costo_bruto - costo_dev, 0.0)
+
+    ventas_netas = ventas_brutas - devoluciones_tot
+    ganancia_bruta = ventas_netas - costo_mercaderia
+    margen_pct = (ganancia_bruta / ventas_netas * 100.0) if ventas_netas > 0 else 0.0
+
+    gastos_totales = float(df_gastos["monto"].fillna(0).sum()) if not df_gastos.empty else 0.0
+    g_efectivo = (
+        float(df_gastos[df_gastos["metodo_pago"] == "Efectivo"]["monto"].fillna(0).sum())
+        if not df_gastos.empty
+        else 0.0
+    )
+    g_yape = (
+        float(df_gastos[df_gastos["metodo_pago"] == "Yape / Plin"]["monto"].fillna(0).sum())
+        if not df_gastos.empty
+        else 0.0
+    )
+    compras_totales = float(df_compras["costo_total"].fillna(0).sum()) if not df_compras.empty else 0.0
+
+    utilidad_neta = ganancia_bruta - gastos_totales
+    flujo_caja = ventas_netas - gastos_totales
+
+    return {
+        "df_ventas": df_ventas,
+        "df_det": df_det,
+        "df_gastos": df_gastos,
+        "df_dev": df_dev,
+        "df_compras": df_compras,
+        "n_boletas": n_boletas,
+        "n_anuladas": n_anuladas,
+        "ventas_brutas": ventas_brutas,
+        "v_efectivo": v_efectivo,
+        "v_yape": v_yape,
+        "devoluciones_tot": devoluciones_tot,
+        "costo_mercaderia": costo_mercaderia,
+        "ventas_netas": ventas_netas,
+        "ganancia_bruta": ganancia_bruta,
+        "margen_pct": margen_pct,
+        "gastos_totales": gastos_totales,
+        "g_efectivo": g_efectivo,
+        "g_yape": g_yape,
+        "compras_totales": compras_totales,
+        "utilidad_neta": utilidad_neta,
+        "flujo_caja": flujo_caja,
+        "balance_efectivo": v_efectivo - g_efectivo,
+        "balance_yape": v_yape - g_yape,
+    }
+
+
+def _delta_pct(actual: float, anterior: float) -> float | None:
+    if anterior is None or abs(anterior) < 1e-9:
+        return None
+    return ((actual - anterior) / abs(anterior)) * 100.0
+
+
+def recopilar_datos_informe(
+    engine,
+    tipo: str,
+    fecha_ini: date,
+    fecha_fin: date,
+    prev_ini: date,
+    prev_fin: date,
+    etiqueta_periodo: str = "",
+    etiqueta_prev: str = "",
+) -> dict:
+    """Recopila y estructura toda la información del período actual, comparativa y alertas."""
+    act = _cargar_metricas_basicas(engine, fecha_ini, fecha_fin)
+    prev = _cargar_metricas_basicas(engine, prev_ini, prev_fin)
+
+    ini_str, fin_sig_str = rango_fechas_sql(fecha_ini, fecha_fin)
+    params_rango = {"ini": ini_str, "fin_sig": fin_sig_str}
+
+    # Gastos agrupados por tipo/categoría y detalle
+    gastos_por_tipo = []
+    gastos_detalle = []
+    df_gastos = act["df_gastos"]
+    if not df_gastos.empty:
+        grp_g = (
+            df_gastos.assign(categoria=df_gastos["categoria"].fillna("Sin categoría"))
+            .groupby("categoria", as_index=False)
+            .agg(n=("id", "count"), monto=("monto", "sum"))
+            .sort_values("monto", ascending=False)
+        )
+        tot_g = max(act["gastos_totales"], 1e-9)
+        for _, rg in grp_g.iterrows():
+            m_cat = float(rg["monto"])
+            gastos_por_tipo.append(
+                {
+                    "categoria": str(rg["categoria"]),
+                    "n": int(rg["n"]),
+                    "monto": m_cat,
+                    "pct": (m_cat / tot_g * 100.0) if act["gastos_totales"] > 0 else 0.0,
+                }
+            )
+        for _, rg in df_gastos.iterrows():
+            gastos_detalle.append(
+                {
+                    "fecha_hora": str(rg["fecha_hora"]),
+                    "categoria": str(rg["categoria"] or "Otros"),
+                    "monto": float(rg["monto"] or 0.0),
+                    "metodo_pago": str(rg["metodo_pago"] or "Efectivo"),
+                    "registrado_por": str(rg["registrado_por"] or "").strip(),
+                    "anotacion": str(rg["anotacion"] or "").strip(),
+                }
+            )
+
+    # Compras registradas en el período
+    compras_detalle = []
+    costos_subidos = []
+    df_compras = act["df_compras"]
+    if not df_compras.empty:
+        for _, rc in df_compras.iterrows():
+            c_ant = float(rc["precio_compra_anterior"] or 0.0)
+            c_nue = float(rc["precio_compra_nuevo"] or 0.0)
+            es_nuevo = c_ant <= 0.0
+            subio_costo = (not es_nuevo) and (c_nue > c_ant + 1e-6)
+            item_c = {
+                "fecha_hora": str(rc["fecha_hora"]),
+                "producto": str(rc["producto"] or "Producto"),
+                "unidad": str(rc["unidad_medida"] or "Unid."),
+                "cantidad": float(rc["cantidad"] or 0.0),
+                "precio_compra_anterior": c_ant,
+                "precio_compra_nuevo": c_nue,
+                "costo_total": float(rc["costo_total"] or 0.0),
+                "subio_costo": subio_costo,
+                "es_nuevo": es_nuevo,
+            }
+            compras_detalle.append(item_c)
+            if subio_costo:
+                costos_subidos.append(item_c)
+
+    # Top productos y ventas por categoría
+    top_productos = []
+    ventas_por_categoria = []
+    agotados_vendidos_periodo = []
+    df_det = act["df_det"]
+    if not df_det.empty:
+        tmp_det = df_det.copy()
+        tmp_det["costo_linea"] = tmp_det["cantidad"].fillna(0) * tmp_det["costo_unitario"].fillna(0)
+        grp_p = (
+            tmp_det.groupby(["producto_id", "producto", "categoria", "unidad_medida"], as_index=False)
+            .agg(
+                cantidad=("cantidad", "sum"),
+                ingresos=("subtotal", "sum"),
+                costo=("costo_linea", "sum"),
+                stock_actual=("stock_actual", "min"),
+            )
+            .sort_values(["ingresos", "cantidad"], ascending=[False, False])
+        )
+        for _, rp in grp_p.head(10).iterrows():
+            ing = float(rp["ingresos"] or 0.0)
+            cst = float(rp["costo"] or 0.0)
+            gan = ing - cst
+            mrg = (gan / ing * 100.0) if ing > 0 else 0.0
+            top_productos.append(
+                {
+                    "producto": str(rp["producto"]),
+                    "categoria": str(rp["categoria"] or "Otros"),
+                    "unidad": str(rp["unidad_medida"] or "Unid."),
+                    "cantidad": float(rp["cantidad"] or 0.0),
+                    "ingresos": ing,
+                    "costo": cst,
+                    "ganancia": gan,
+                    "margen_pct": mrg,
+                }
+            )
+        for _, rp in grp_p[grp_p["stock_actual"] <= 0].iterrows():
+            agotados_vendidos_periodo.append(
+                {
+                    "producto": str(rp["producto"]),
+                    "unidad": str(rp["unidad_medida"] or "Unid."),
+                    "vendido": float(rp["cantidad"] or 0.0),
+                }
+            )
+
+        grp_c = (
+            tmp_det.groupby("categoria", as_index=False)
+            .agg(ingresos=("subtotal", "sum"), costo=("costo_linea", "sum"))
+            .sort_values("ingresos", ascending=False)
+        )
+        for _, rc in grp_c.iterrows():
+            ing = float(rc["ingresos"] or 0.0)
+            cst = float(rc["costo"] or 0.0)
+            gan = ing - cst
+            mrg = (gan / ing * 100.0) if ing > 0 else 0.0
+            ventas_por_categoria.append(
+                {
+                    "categoria": str(rc["categoria"] or "Otros"),
+                    "ingresos": ing,
+                    "ganancia": gan,
+                    "margen_pct": mrg,
+                }
+            )
+
+    # Evolución diaria
+    def _serie_dia(df_in: pd.DataFrame, col_val: str) -> pd.Series:
+        if df_in is None or df_in.empty:
+            return pd.Series(dtype=float)
+        tmp = df_in.copy()
+        tmp["_d"] = pd.to_datetime(tmp["fecha_hora"], errors="coerce").dt.strftime("%Y-%m-%d")
+        return tmp.groupby("_d")[col_val].sum()
+
+    s_bol = pd.Series(dtype=int)
+    if not act["df_ventas"].empty:
+        tmp_v = act["df_ventas"].copy()
+        tmp_v["_d"] = pd.to_datetime(tmp_v["fecha_hora"], errors="coerce").dt.strftime("%Y-%m-%d")
+        s_bol = tmp_v.groupby("_d")["id"].count()
+
+    s_vb = _serie_dia(act["df_ventas"], "total")
+    s_dev = _serie_dia(act["df_dev"], "monto_reembolso")
+    s_gas = _serie_dia(act["df_gastos"], "monto")
+    s_comp = _serie_dia(act["df_compras"], "costo_total")
+
+    if not df_det.empty:
+        tmp_d_c = df_det.copy()
+        tmp_d_c["_d"] = pd.to_datetime(tmp_d_c["fecha_hora"], errors="coerce").dt.strftime("%Y-%m-%d")
+        tmp_d_c["_c"] = tmp_d_c["cantidad"].fillna(0) * tmp_d_c["costo_unitario"].fillna(0)
+        s_costo = tmp_d_c.groupby("_d")["_c"].sum()
+    else:
+        s_costo = pd.Series(dtype=float)
+
+    if not act["df_dev"].empty:
+        tmp_dc = act["df_dev"].copy()
+        tmp_dc["_d"] = pd.to_datetime(tmp_dc["fecha_hora"], errors="coerce").dt.strftime("%Y-%m-%d")
+        tmp_dc["_cd"] = tmp_dc["cantidad"].fillna(0) * tmp_dc["costo_prod"].fillna(0)
+        s_cdev = tmp_dc.groupby("_d")["_cd"].sum()
+    else:
+        s_cdev = pd.Series(dtype=float)
+
+    evolucion_diaria = []
+    if tipo != "diario":
+        cursor = fecha_ini
+        while cursor <= fecha_fin:
+            d_str = cursor.strftime("%Y-%m-%d")
+            vb_d = float(s_vb.get(d_str, 0.0))
+            dev_d = float(s_dev.get(d_str, 0.0))
+            vn_d = vb_d - dev_d
+            cst_d = max(float(s_costo.get(d_str, 0.0)) - float(s_cdev.get(d_str, 0.0)), 0.0)
+            gas_d = float(s_gas.get(d_str, 0.0))
+            util_d = (vn_d - cst_d) - gas_d
+            evolucion_diaria.append(
+                {
+                    "fecha": d_str,
+                    "fecha_corta": cursor.strftime("%d/%m"),
+                    "boletas": int(s_bol.get(d_str, 0)),
+                    "ventas_netas": vn_d,
+                    "gastos": gas_d,
+                    "utilidad_neta": util_d,
+                    "compras": float(s_comp.get(d_str, 0.0)),
+                }
+            )
+            cursor += timedelta(days=1)
+
+    # Alertas adicionales: stock 0 total, faltantes, consultas de clientes, devoluciones
+    df_agotados_tot = _query_df(
+        engine,
+        "SELECT COUNT(*) AS total FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%' AND stock <= 0",
+    )
+    total_agotados_tienda = int(df_agotados_tot["total"].iloc[0]) if not df_agotados_tot.empty else 0
+
+    df_faltantes = _query_df(
+        engine,
+        """
+        SELECT nombre_producto, cantidad_sugerida, motivo, apuntado_por, prioridad
+        FROM productos_faltantes
+        WHERE CAST(fecha_hora AS TEXT) >= :ini AND CAST(fecha_hora AS TEXT) < :fin_sig
+        ORDER BY prioridad DESC, id DESC
+        """,
+        params_rango,
+    )
+    faltantes_periodo = [
+        {
+            "nombre": str(rf["nombre_producto"]),
+            "cantidad_sugerida": str(rf["cantidad_sugerida"] or "").strip(),
+            "motivo": str(rf["motivo"] or "").strip(),
+            "apuntado_por": str(rf["apuntado_por"] or "").strip(),
+            "prioridad": int(rf["prioridad"] or 3),
+        }
+        for _, rf in df_faltantes.iterrows()
+    ]
+
+    try:
+        df_consultas = _query_df(
+            engine,
+            """
+            SELECT producto_consultado, categoria, cantidad_preguntada, veces_preguntado
+            FROM consultas_clientes
+            WHERE CAST(fecha_hora AS TEXT) >= :ini AND CAST(fecha_hora AS TEXT) < :fin_sig
+            ORDER BY veces_preguntado DESC, id DESC
+            """,
+            params_rango,
+        )
+        consultas_periodo = [
+            {
+                "producto": str(rq["producto_consultado"]),
+                "categoria": str(rq["categoria"] or "Otros"),
+                "cantidad_preguntada": str(rq["cantidad_preguntada"] or "").strip(),
+                "veces": int(rq["veces_preguntado"] or 1),
+            }
+            for _, rq in df_consultas.iterrows()
+        ]
+    except Exception:
+        consultas_periodo = []
+
+    devoluciones_detalle = []
+    if not act["df_dev"].empty:
+        for _, rd in act["df_dev"].iterrows():
+            devoluciones_detalle.append(
+                {
+                    "producto": str(rd["producto"] or "Producto"),
+                    "cantidad": float(rd["cantidad"] or 0.0),
+                    "monto_reembolso": float(rd["monto_reembolso"] or 0.0),
+                    "motivo": str(rd["motivo"] or "").strip(),
+                    "registrado_por": str(rd["registrado_por"] or "").strip(),
+                }
+            )
+
+    ticket_promedio = (act["ventas_netas"] / act["n_boletas"]) if act["n_boletas"] > 0 else 0.0
+
+    tiene_movimiento = bool(
+        act["n_boletas"] > 0
+        or act["gastos_totales"] > 0
+        or act["compras_totales"] > 0
+        or act["devoluciones_tot"] > 0
+        or act["n_anuladas"] > 0
+        or len(faltantes_periodo) > 0
+        or len(consultas_periodo) > 0
+    )
+
+    kpis = {
+        "n_boletas": act["n_boletas"],
+        "n_anuladas": act["n_anuladas"],
+        "ventas_brutas": act["ventas_brutas"],
+        "devoluciones_tot": act["devoluciones_tot"],
+        "ventas_netas": act["ventas_netas"],
+        "costo_mercaderia": act["costo_mercaderia"],
+        "ganancia_bruta": act["ganancia_bruta"],
+        "margen_pct": act["margen_pct"],
+        "gastos_totales": act["gastos_totales"],
+        "utilidad_neta": act["utilidad_neta"],
+        "flujo_caja": act["flujo_caja"],
+        "compras_totales": act["compras_totales"],
+        "v_efectivo": act["v_efectivo"],
+        "v_yape": act["v_yape"],
+        "g_efectivo": act["g_efectivo"],
+        "g_yape": act["g_yape"],
+        "balance_efectivo": act["balance_efectivo"],
+        "balance_yape": act["balance_yape"],
+        "ticket_promedio": ticket_promedio,
+    }
+    comparativa = {
+        "ventas_netas_prev": prev["ventas_netas"],
+        "gastos_totales_prev": prev["gastos_totales"],
+        "utilidad_neta_prev": prev["utilidad_neta"],
+        "n_boletas_prev": prev["n_boletas"],
+        "delta_ventas_pct": _delta_pct(act["ventas_netas"], prev["ventas_netas"]),
+        "delta_gastos_pct": _delta_pct(act["gastos_totales"], prev["gastos_totales"]),
+        "delta_utilidad_pct": _delta_pct(act["utilidad_neta"], prev["utilidad_neta"]),
+    }
+
+    return {
+        "tipo": tipo,
+        "fecha_ini": fecha_ini.strftime("%Y-%m-%d"),
+        "fecha_fin": fecha_fin.strftime("%Y-%m-%d"),
+        "etiqueta_periodo": etiqueta_periodo,
+        "etiqueta_prev": etiqueta_prev,
+        "generado_en": obtener_ahora_peru().strftime("%d/%m/%Y %H:%M"),
+        "tiene_movimiento": tiene_movimiento,
+        "kpis": kpis,
+        "comparativa": comparativa,
+        "gastos_por_tipo": gastos_por_tipo,
+        "gastos_detalle": gastos_detalle,
+        "compras_detalle": compras_detalle,
+        "top_productos": top_productos,
+        "ventas_por_categoria": ventas_por_categoria,
+        "evolucion_diaria": evolucion_diaria,
+        "alertas": {
+            "agotados_vendidos_periodo": agotados_vendidos_periodo,
+            "total_agotados_tienda": total_agotados_tienda,
+            "faltantes_periodo": faltantes_periodo,
+            "consultas_periodo": consultas_periodo,
+            "devoluciones_detalle": devoluciones_detalle,
+            "n_anuladas": act["n_anuladas"],
+            "costos_subidos": costos_subidos,
+        },
+    }
+
+
+def _fig_to_png_bytes(fig, plt_mod) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight", facecolor="#FFFFFF")
+    plt_mod.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def generar_graficos_informe(datos: dict) -> dict:
+    """Genera gráficos PNG nítidos únicamente cuando aportan visibilidad real."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return {}
+
+    tipo = datos["tipo"]
+    k = datos["kpis"]
+    graficos = {}
+
+    plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "sans-serif"]
+    plt.rcParams["axes.edgecolor"] = "#CBD5E1"
+    plt.rcParams["axes.linewidth"] = 0.8
+
+    # 1. Evolución diaria (semanal / mensual con >= 2 días de movimiento)
+    evol = datos.get("evolucion_diaria") or []
+    dias_con_mov = [d for d in evol if d["ventas_netas"] > 0 or d["gastos"] > 0]
+    if tipo in ("semanal", "mensual") and len(dias_con_mov) >= 2:
+        # En mensual, mostrar todos los días del mes pero espaciar etiquetas si son muchos
+        fechas_lbl = [d["fecha_corta"] for d in evol]
+        v_vals = [d["ventas_netas"] for d in evol]
+        g_vals = [d["gastos"] for d in evol]
+        u_vals = [d["utilidad_neta"] for d in evol]
+
+        fig, ax = plt.subplots(figsize=(7.6, 3.6))
+        x = list(range(len(fechas_lbl)))
+        w = 0.38
+        ax.bar([i - w / 2 for i in x], v_vals, width=w, color="#0284C7", label="Ventas Netas (S/)")
+        ax.bar([i + w / 2 for i in x], g_vals, width=w, color="#F97316", label="Gastos (S/)")
+        ax.plot(x, u_vals, color="#059669", marker="o", markersize=3.5, linewidth=2, label="Utilidad Neta (S/)")
+        ax.axhline(0, color="#94A3B8", linewidth=0.8, linestyle="--")
+
+        if len(x) > 12:
+            paso = 2 if len(x) <= 22 else 3
+            ticks = [i for i in x if i % paso == 0 or i == len(x) - 1]
+            ax.set_xticks(ticks)
+            ax.set_xticklabels([fechas_lbl[i] for i in ticks], rotation=30, ha="right", fontsize=8)
+        else:
+            ax.set_xticks(x)
+            ax.set_xticklabels(fechas_lbl, rotation=25 if len(x) > 7 else 0, ha="center" if len(x) <= 7 else "right", fontsize=8.5)
+
+        ax.set_title("Evolución diaria: Ventas vs Gastos y Utilidad Neta", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_ylabel("Soles (S/)", fontsize=9, color="#334155")
+        ax.grid(axis="y", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.legend(loc="upper left", frameon=True, facecolor="#F8FAFC", edgecolor="#E2E8F0", fontsize=8)
+        fig.tight_layout()
+        graficos["chart_evolucion"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Evolución diaria de Ventas, Gastos y Utilidad Neta",
+        }
+
+    # 2. Gastos por tipo / categoría
+    g_tipos = datos.get("gastos_por_tipo") or []
+    debe_graficar_gastos = (
+        (tipo == "diario" and len(g_tipos) >= 2)
+        or (tipo in ("semanal", "mensual") and len(g_tipos) >= 1 and k["gastos_totales"] > 0)
+    )
+    if debe_graficar_gastos:
+        top_g = g_tipos[:8][::-1]
+        cats = [g["categoria"][:26] for g in top_g]
+        montos = [g["monto"] for g in top_g]
+        alto = max(2.6, 0.45 * len(cats) + 1.1)
+        fig, ax = plt.subplots(figsize=(7.2, alto))
+        bars = ax.barh(cats, montos, color="#EA580C", height=0.6)
+        max_m = max(montos) if montos else 1.0
+        for b, val in zip(bars, montos):
+            ax.text(
+                b.get_width() + max_m * 0.02,
+                b.get_y() + b.get_height() / 2,
+                f"S/ {val:,.2f}",
+                va="center",
+                fontsize=8.5,
+                color="#0F172A",
+                fontweight="bold",
+            )
+        ax.set_xlim(0, max_m * 1.24)
+        ax.set_title("Distribución de Gastos por Tipo", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_xlabel("Soles (S/)", fontsize=9, color="#334155")
+        ax.grid(axis="x", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        fig.tight_layout()
+        graficos["chart_gastos_cat"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Distribución de Gastos por Tipo",
+        }
+
+    # 3. Ingresos vs Gastos por Medio de Pago (Efectivo vs Yape/Plin)
+    if (k["ventas_netas"] > 0 or k["gastos_totales"] > 0) and (
+        tipo in ("semanal", "mensual") or (k["v_efectivo"] > 0 and k["v_yape"] > 0)
+    ):
+        fig, ax = plt.subplots(figsize=(6.8, 3.0))
+        metodos = ["Efectivo", "Yape / Plin"]
+        ingresos = [k["v_efectivo"], k["v_yape"]]
+        egresos = [k["g_efectivo"], k["g_yape"]]
+        x = [0, 1]
+        w = 0.32
+        b1 = ax.bar([i - w / 2 for i in x], ingresos, width=w, color="#0EA5E9", label="Ingresos (S/)")
+        b2 = ax.bar([i + w / 2 for i in x], egresos, width=w, color="#F43F5E", label="Gastos (S/)")
+        max_v = max(ingresos + egresos + [1.0])
+        for b in list(b1) + list(b2):
+            h = b.get_height()
+            ax.text(
+                b.get_x() + b.get_width() / 2,
+                h + max_v * 0.02,
+                f"S/ {h:,.2f}",
+                ha="center",
+                va="bottom",
+                fontsize=8.5,
+                color="#0F172A",
+            )
+        ax.set_ylim(0, max_v * 1.2)
+        ax.set_xticks(x)
+        ax.set_xticklabels(metodos, fontsize=9.5, fontweight="bold")
+        ax.set_title("Flujo por Medio de Pago (Ingresos vs Gastos)", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.grid(axis="y", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.legend(frameon=True, facecolor="#F8FAFC", edgecolor="#E2E8F0", fontsize=8.5)
+        fig.tight_layout()
+        graficos["chart_medios_pago"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Flujo por Medio de Pago",
+        }
+
+    # 4. Ventas y Ganancia por Categoría (mensual o semanal con >= 3 categorías)
+    cats_v = datos.get("ventas_por_categoria") or []
+    if (tipo == "mensual" and len(cats_v) >= 2) or (tipo == "semanal" and len(cats_v) >= 3):
+        top_cv = cats_v[:8][::-1]
+        nombres_c = [c["categoria"][:22] for c in top_cv]
+        ing_c = [c["ingresos"] for c in top_cv]
+        gan_c = [c["ganancia"] for c in top_cv]
+        y = list(range(len(nombres_c)))
+        h = 0.36
+        fig, ax = plt.subplots(figsize=(7.4, max(2.8, 0.52 * len(nombres_c) + 1.1)))
+        ax.barh([i + h / 2 for i in y], ing_c, height=h, color="#0284C7", label="Ventas (S/)")
+        ax.barh([i - h / 2 for i in y], gan_c, height=h, color="#10B981", label="Ganancia Bruta (S/)")
+        ax.set_yticks(y)
+        ax.set_yticklabels(nombres_c, fontsize=8.5)
+        ax.set_title("Ventas y Ganancia Bruta por Categoría", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_xlabel("Soles (S/)", fontsize=9, color="#334155")
+        ax.grid(axis="x", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.legend(loc="lower right", frameon=True, facecolor="#F8FAFC", edgecolor="#E2E8F0", fontsize=8)
+        fig.tight_layout()
+        graficos["chart_categorias"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Rendimiento por Categoría",
+        }
+
+    # 5. Top productos vendidos (semanal / mensual con >= 3 productos)
+    top_p = datos.get("top_productos") or []
+    if tipo in ("semanal", "mensual") and len(top_p) >= 3:
+        muestra = top_p[:8][::-1]
+        noms = [p["producto"][:30] for p in muestra]
+        vals = [p["ingresos"] for p in muestra]
+        fig, ax = plt.subplots(figsize=(7.4, max(2.8, 0.45 * len(noms) + 1.1)))
+        bars = ax.barh(noms, vals, color="#2563EB", height=0.6)
+        max_p = max(vals) if vals else 1.0
+        for b, p_item in zip(bars, muestra):
+            ax.text(
+                b.get_width() + max_p * 0.02,
+                b.get_y() + b.get_height() / 2,
+                f"S/ {p_item['ingresos']:,.2f} ({fmt_cant(p_item['cantidad'])})",
+                va="center",
+                fontsize=8,
+                color="#0F172A",
+            )
+        ax.set_xlim(0, max_p * 1.32)
+        ax.set_title("Top Productos por Ingresos", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_xlabel("Ingresos (S/)", fontsize=9, color="#334155")
+        ax.grid(axis="x", linestyle=":", alpha=0.5, color="#CBD5E1")
+        ax.set_axisbelow(True)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        fig.tight_layout()
+        graficos["chart_top_prods"] = {
+            "bytes": _fig_to_png_bytes(fig, plt),
+            "titulo": "Top Productos por Ingresos",
+        }
+
+    return graficos
+
+
+def generar_analisis_ia_informe(
+    datos: dict,
+    api_key: str,
+    modelo: str = "gemini-3.5-flash-lite",
+) -> dict:
+    """Genera análisis ejecutivo con Gemini en Nivel 2 con tolerancia total a fallos."""
+    if not datos.get("tiene_movimiento"):
+        return {
+            "ok": True,
+            "titular": "Sin movimientos registrados en este período.",
+            "puntos_clave": [
+                "No se registraron ventas, gastos ni compras de mercadería en las fechas evaluadas."
+            ],
+            "acciones_sugeridas": [
+                "Si la tienda atendió normalmente, verifica que las operaciones se hayan guardado en la app."
+            ],
+            "error": "",
+        }
+
+    if not api_key or not str(api_key).strip():
+        return {"ok": False, "titular": "", "puntos_clave": [], "acciones_sugeridas": [], "error": "Sin GEMINI_API_KEY"}
+
+    try:
+        from google import genai
+        from google.genai import types
+        from modules.ia_gemini import _generar_contenido_gemini
+
+        k = datos["kpis"]
+        comp = datos["comparativa"]
+        al = datos["alertas"]
+
+        resumen_compacto = {
+            "tipo": datos["tipo"],
+            "periodo": datos["etiqueta_periodo"],
+            "comparado_con": datos["etiqueta_prev"],
+            "kpis": {
+                "boletas": k["n_boletas"],
+                "anuladas": k["n_anuladas"],
+                "ventas_netas": round(k["ventas_netas"], 2),
+                "devoluciones": round(k["devoluciones_tot"], 2),
+                "costo_mercaderia": round(k["costo_mercaderia"], 2),
+                "ganancia_bruta": round(k["ganancia_bruta"], 2),
+                "margen_pct": round(k["margen_pct"], 1),
+                "gastos_totales": round(k["gastos_totales"], 2),
+                "utilidad_neta": round(k["utilidad_neta"], 2),
+                "efectivo_ingresos": round(k["v_efectivo"], 2),
+                "efectivo_gastos": round(k["g_efectivo"], 2),
+                "yape_ingresos": round(k["v_yape"], 2),
+                "yape_gastos": round(k["g_yape"], 2),
+                "compras_reposicion": round(k["compras_totales"], 2),
+                "ticket_promedio": round(k["ticket_promedio"], 2),
+            },
+            "comparativa_anterior": {
+                "ventas_netas_prev": round(comp["ventas_netas_prev"], 2),
+                "delta_ventas_pct": round(comp["delta_ventas_pct"], 1) if comp["delta_ventas_pct"] is not None else None,
+                "gastos_prev": round(comp["gastos_totales_prev"], 2),
+                "delta_gastos_pct": round(comp["delta_gastos_pct"], 1) if comp["delta_gastos_pct"] is not None else None,
+                "utilidad_prev": round(comp["utilidad_neta_prev"], 2),
+            },
+            "gastos_por_tipo": datos["gastos_por_tipo"][:8],
+            "compras_reposicion_detalle": datos["compras_detalle"][:10],
+            "top_productos": datos["top_productos"][:8],
+            "ventas_por_categoria": datos["ventas_por_categoria"][:8],
+            "alertas": {
+                "agotados_vendidos_hoy": al["agotados_vendidos_periodo"][:8],
+                "total_agotados_tienda": al["total_agotados_tienda"],
+                "faltantes_anotados": al["faltantes_periodo"][:8],
+                "consultas_no_hay": al["consultas_periodo"][:8],
+                "costos_subidos": al["costos_subidos"][:8],
+                "devoluciones": al["devoluciones_detalle"][:5],
+            },
+        }
+
+        guia_tipo = {
+            "diario": "Evalúa el cierre del día: balance Efectivo vs Yape, gastos del día, compras de reposición, subidas de costo y qué reponer primero mañana.",
+            "semanal": "Evalúa el desempeño de la semana frente a la semana anterior: tendencia de ventas y gastos, productos estrella, control de gastos y reposiciones clave.",
+            "mensual": "Haz un diagnóstico ejecutivo mensual frente al mes anterior: rentabilidad real, categorías más rentables, peso de gastos sobre la ganancia bruta y recomendaciones estratégicas.",
+        }.get(datos["tipo"], "Analiza el desempeño financiero y operativo del período.")
+
+        prompt = f"""Eres el asesor financiero y operativo de una ferretería en Perú (moneda: Soles S/).
+Redacta un análisis claro, directo y accionable para el dueño basado ÚNICAMENTE en estas cifras reales.
+Enfoque del reporte ({datos['tipo']}): {guia_tipo}
+
+DATOS EXACTOS DEL PERÍODO:
+{json.dumps(resumen_compacto, ensure_ascii=False)}
+
+Devuelve SOLO un JSON válido con esta estructura exacta:
+{{
+  "titular": "Una oración ejecutiva resumiendo el resultado del período con cifras clave.",
+  "puntos_clave": [
+    "3 a 5 viñetas concretas citando montos/porcentajes exactos (ventas vs gastos, medio de pago, compras o variaciones)."
+  ],
+  "acciones_sugeridas": [
+    "2 a 3 acciones prácticas concretas para el dueño (reposición, ajuste de precio si subió costo, control de gasto o producto sin stock)."
+  ]
+}}
+No inventes cifras ni menciones alquileres o sueldos que no estén en los datos."""
+
+        client = genai.Client(api_key=str(api_key).strip())
+        response = _generar_contenido_gemini(
+            client,
+            modelo,
+            prompt,
+            types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.2,
+            ),
+        )
+        raw_text = (response.text or "").strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
+            raw_text = re.sub(r"\s*```$", "", raw_text)
+        data = json.loads(raw_text)
+
+        titular = str(data.get("titular", "") or "").strip()
+        puntos = [str(p).strip() for p in (data.get("puntos_clave") or []) if str(p).strip()]
+        acciones = [str(a).strip() for a in (data.get("acciones_sugeridas") or []) if str(a).strip()]
+        if not titular and not puntos:
+            return {"ok": False, "titular": "", "puntos_clave": [], "acciones_sugeridas": [], "error": "Respuesta vacía de Gemini"}
+
+        return {
+            "ok": True,
+            "titular": titular,
+            "puntos_clave": puntos,
+            "acciones_sugeridas": acciones,
+            "error": "",
+        }
+    except Exception as exc:
+        return {"ok": False, "titular": "", "puntos_clave": [], "acciones_sugeridas": [], "error": str(exc)}
+
+
+def _esc(texto) -> str:
+    return html_lib.escape(str(texto or ""))
+
+
+def _fmt_delta_html(delta_pct: float | None, inverso: bool = False) -> str:
+    if delta_pct is None:
+        return ""
+    positivo_bueno = (delta_pct <= 0) if inverso else (delta_pct >= 0)
+    color = "#059669" if positivo_bueno else "#DC2626"
+    flecha = "▲" if delta_pct >= 0 else "▼"
+    return f'<span style="color:{color};font-weight:600;font-size:11px;">{flecha} {abs(delta_pct):.1f}% vs anterior</span>'
+
+
+def renderizar_html_informe(
+    datos: dict,
+    analisis_ia: dict,
+    graficos: dict,
+    modo_cid: bool = True,
+) -> tuple[str, str, str]:
+    """Construye asunto, HTML responsive con estilos inline y versión de texto plano."""
+    tipo = datos["tipo"]
+    k = datos["kpis"]
+    comp = datos["comparativa"]
+    al = datos["alertas"]
+
+    titulo_map = {
+        "diario": "🛠️ Informe Diario de Cierre",
+        "semanal": "📊 Resumen y Análisis Semanal",
+        "mensual": "📅 Resumen y Análisis Mensual",
+    }
+    prefijo_asunto = {
+        "diario": "Informe Diario",
+        "semanal": "Resumen Semanal",
+        "mensual": "Resumen Mensual",
+    }
+    titulo_doc = titulo_map.get(tipo, "🛠️ Informe Ferretería")
+    asunto = (
+        f"[Ferretería] {prefijo_asunto.get(tipo, 'Informe')}: {datos['etiqueta_periodo']} "
+        f"| Ventas {fmt_soles(k['ventas_netas'])} | Utilidad {fmt_soles(k['utilidad_neta'])}"
+    )
+
+    # Bloques HTML
+    def _card_kpi(label: str, val: str, sub: str = "", borde: str = "#E2E8F0") -> str:
+        return (
+            f'<td style="width:50%;padding:6px;vertical-align:top;">'
+            f'<div style="background:#FFFFFF;border:1px solid {borde};border-radius:8px;padding:10px 12px;">'
+            f'<div style="font-size:11px;color:#64748B;text-transform:uppercase;letter-spacing:0.4px;">{_esc(label)}</div>'
+            f'<div style="font-size:19px;font-weight:700;color:#0F172A;margin-top:2px;">{_esc(val)}</div>'
+            f'<div style="font-size:12px;color:#475569;margin-top:2px;">{sub}</div>'
+            f'</div></td>'
+        )
+
+    sub_ventas = f"{k['n_boletas']} boletas · Ticket prom. {fmt_soles(k['ticket_promedio'])}"
+    d_ventas = _fmt_delta_html(comp["delta_ventas_pct"])
+    if d_ventas:
+        sub_ventas += f"<br>{d_ventas}"
+
+    sub_gan = f"Margen {k['margen_pct']:.1f}% · Costo merc. {fmt_soles(k['costo_mercaderia'])}"
+    if k["devoluciones_tot"] > 0:
+        sub_gan += f"<br>Devoluciones: {fmt_soles(k['devoluciones_tot'])}"
+
+    sub_gastos = f"Efectivo {fmt_soles(k['g_efectivo'])} · Yape {fmt_soles(k['g_yape'])}"
+    d_gastos = _fmt_delta_html(comp["delta_gastos_pct"], inverso=True)
+    if d_gastos:
+        sub_gastos += f"<br>{d_gastos}"
+
+    sub_util = f"Flujo caja (s/compras): {fmt_soles(k['flujo_caja'])}"
+    d_util = _fmt_delta_html(comp["delta_utilidad_pct"])
+    if d_util:
+        sub_util += f"<br>{d_util}"
+
+    color_util_borde = "#10B981" if k["utilidad_neta"] >= 0 else "#EF4444"
+
+    # Bloque IA
+    ia_html = ""
+    if analisis_ia and analisis_ia.get("ok"):
+        pts_li = "".join(f'<li style="margin:4px 0;">{_esc(p)}</li>' for p in analisis_ia.get("puntos_clave", []))
+        acc_li = "".join(f'<li style="margin:4px 0;">{_esc(a)}</li>' for a in analisis_ia.get("acciones_sugeridas", []))
+        ia_html = f"""
+        <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-left:4px solid #2563EB;border-radius:8px;padding:14px 16px;margin:16px 0;">
+          <div style="font-size:14px;font-weight:700;color:#1E3A8A;margin-bottom:6px;">🧠 Análisis Inteligente (Gemini)</div>
+          <div style="font-size:13.5px;font-weight:600;color:#0F172A;margin-bottom:8px;">{_esc(analisis_ia.get('titular', ''))}</div>
+          {f'<div style="font-size:12.5px;color:#1E293B;"><strong>Hallazgos clave:</strong><ul style="margin:4px 0 8px 18px;padding:0;">{pts_li}</ul></div>' if pts_li else ''}
+          {f'<div style="font-size:12.5px;color:#1E293B;"><strong>Acciones recomendadas:</strong><ul style="margin:4px 0 0 18px;padding:0;">{acc_li}</ul></div>' if acc_li else ''}
+        </div>
+        """
+
+    # Bloque Gráficos
+    graficos_html = ""
+    if graficos:
+        imgs = []
+        for cid, g_info in graficos.items():
+            if modo_cid:
+                src = f"cid:{cid}"
+            else:
+                b64 = base64.b64encode(g_info["bytes"]).decode("ascii")
+                src = f"data:image/png;base64,{b64}"
+            imgs.append(
+                f'<div style="margin:12px 0;text-align:center;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:10px;">'
+                f'<img src="{src}" alt="{_esc(g_info["titulo"])}" style="max-width:100%;height:auto;border-radius:4px;">'
+                f'</div>'
+            )
+        graficos_html = (
+            '<h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:20px;">📊 Gráficos del Período</h3>'
+            + "".join(imgs)
+        )
+
+    # Tabla Gastos por Tipo + Detalle
+    th_style = 'style="text-align:left;padding:8px;background:#F1F5F9;color:#334155;font-size:12px;border-bottom:1px solid #CBD5E1;"'
+    th_r_style = 'style="text-align:right;padding:8px;background:#F1F5F9;color:#334155;font-size:12px;border-bottom:1px solid #CBD5E1;"'
+    td_style = 'style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;color:#0F172A;"'
+    td_r_style = 'style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;color:#0F172A;text-align:right;white-space:nowrap;"'
+
+    if datos["gastos_por_tipo"]:
+        filas_gt = "".join(
+            f"<tr><td {td_style}>{_esc(g['categoria'])}</td>"
+            f"<td {td_r_style}>{g['n']}</td>"
+            f"<td {td_r_style}><strong>{fmt_soles(g['monto'])}</strong></td>"
+            f"<td {td_r_style}>{g['pct']:.1f}%</td></tr>"
+            for g in datos["gastos_por_tipo"]
+        )
+        tabla_gt = (
+            f'<table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;">'
+            f'<thead><tr><th {th_style}>Tipo de Gasto</th><th {th_r_style}>Cant.</th><th {th_r_style}>Total</th><th {th_r_style}>%</th></tr></thead>'
+            f'<tbody>{filas_gt}</tbody></table>'
+        )
+        limite_det_g = 25 if tipo == "diario" else 15
+        filas_gd = "".join(
+            f"<tr><td {td_style}>{_esc(g['fecha_hora'][5:16])}</td>"
+            f"<td {td_style}>{_esc(g['categoria'])}</td>"
+            f"<td {td_style}>{_esc(g['metodo_pago'])}</td>"
+            f"<td {td_style}>{_esc((g['registrado_por'] + ' · ' if g['registrado_por'] else '') + (g['anotacion'] or '—'))}</td>"
+            f"<td {td_r_style}>{fmt_soles(g['monto'])}</td></tr>"
+            for g in datos["gastos_detalle"][:limite_det_g]
+        )
+        nota_g = (
+            f'<div style="font-size:11.5px;color:#64748B;margin-top:4px;">Mostrando los {limite_det_g} gastos más recientes de {len(datos["gastos_detalle"])}.</div>'
+            if len(datos["gastos_detalle"]) > limite_det_g
+            else ""
+        )
+        tabla_gd = (
+            f'<table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;margin-top:8px;">'
+            f'<thead><tr><th {th_style}>Fecha/Hora</th><th {th_style}>Tipo</th><th {th_style}>Pago</th><th {th_style}>Detalle</th><th {th_r_style}>Monto</th></tr></thead>'
+            f'<tbody>{filas_gd}</tbody></table>{nota_g}'
+        )
+    else:
+        tabla_gt = '<p style="font-size:13px;color:#64748B;">No se registraron gastos en este período.</p>'
+        tabla_gd = ""
+
+    # Tabla Compras / Reposiciones
+    if datos["compras_detalle"]:
+        filas_comp = []
+        for c in datos["compras_detalle"][:25]:
+            badge = ""
+            if c["es_nuevo"]:
+                badge = ' <span style="background:#DBEAFE;color:#1D4ED8;font-size:10px;padding:1px 5px;border-radius:4px;">Nuevo</span>'
+            elif c["subio_costo"]:
+                badge = f' <span style="background:#FEE2E2;color:#B91C1C;font-size:10px;padding:1px 5px;border-radius:4px;">Subió de {fmt_soles(c["precio_compra_anterior"])}</span>'
+            filas_comp.append(
+                f"<tr><td {td_style}>{_esc(c['fecha_hora'][5:16])}</td>"
+                f"<td {td_style}>{_esc(c['producto'])}{badge}</td>"
+                f"<td {td_r_style}>{fmt_cant(c['cantidad'])} {_esc(c['unidad'])}</td>"
+                f"<td {td_r_style}>{fmt_soles(c['precio_compra_nuevo'])}</td>"
+                f"<td {td_r_style}><strong>{fmt_soles(c['costo_total'])}</strong></td></tr>"
+            )
+        tabla_comp = (
+            f'<table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;">'
+            f'<thead><tr><th {th_style}>Fecha</th><th {th_style}>Producto Comprado</th><th {th_r_style}>Cant.</th><th {th_r_style}>Costo Unit.</th><th {th_r_style}>Total</th></tr></thead>'
+            f'<tbody>{"".join(filas_comp)}</tbody></table>'
+        )
+    else:
+        tabla_comp = '<p style="font-size:13px;color:#64748B;">No se registraron compras/reposiciones de mercadería en este período.</p>'
+
+    # Tabla Top Productos Vendidos
+    if datos["top_productos"]:
+        filas_tp = "".join(
+            f"<tr><td {td_style}>{_esc(p['producto'])}</td>"
+            f"<td {td_r_style}>{fmt_cant(p['cantidad'])} {_esc(p['unidad'])}</td>"
+            f"<td {td_r_style}><strong>{fmt_soles(p['ingresos'])}</strong></td>"
+            f"<td {td_r_style}>{p['margen_pct']:.1f}%</td></tr>"
+            for p in datos["top_productos"]
+        )
+        tabla_tp = (
+            f'<table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;">'
+            f'<thead><tr><th {th_style}>Producto Más Vendido</th><th {th_r_style}>Unidades</th><th {th_r_style}>Ingresos</th><th {th_r_style}>Margen</th></tr></thead>'
+            f'<tbody>{filas_tp}</tbody></table>'
+        )
+    else:
+        tabla_tp = '<p style="font-size:13px;color:#64748B;">Sin ventas registradas en este período.</p>'
+
+    # Detalles importantes y alertas
+    items_alerta = []
+    if al["agotados_vendidos_periodo"]:
+        noms = ", ".join(f"{x['producto']} (vend. {fmt_cant(x['vendido'])})" for x in al["agotados_vendidos_periodo"][:8])
+        items_alerta.append(f"<li><strong>🔴 Se quedaron en Stock 0 tras venderse:</strong> {_esc(noms)}</li>")
+    items_alerta.append(f"<li><strong>📦 Total de productos activos con Stock 0 en tienda:</strong> {al['total_agotados_tienda']}</li>")
+    if al["costos_subidos"]:
+        noms_cs = ", ".join(
+            f"{c['producto']} ({fmt_soles(c['precio_compra_anterior'])} → {fmt_soles(c['precio_compra_nuevo'])})"
+            for c in al["costos_subidos"][:6]
+        )
+        items_alerta.append(f"<li><strong>🔺 Compras con subida de costo:</strong> {_esc(noms_cs)}</li>")
+    if al["faltantes_periodo"]:
+        noms_f = ", ".join(f"{f['nombre']} (Prio {f['prioridad']})" for f in al["faltantes_periodo"][:8])
+        items_alerta.append(f"<li><strong>📝 Faltantes anotados ({len(al['faltantes_periodo'])}):</strong> {_esc(noms_f)}</li>")
+    if al["consultas_periodo"]:
+        noms_q = ", ".join(f"{q['producto']} (x{q['veces']})" for q in al["consultas_periodo"][:8])
+        items_alerta.append(f"<li><strong>🗣️ Preguntaron y no hubo ({len(al['consultas_periodo'])}):</strong> {_esc(noms_q)}</li>")
+    if al["devoluciones_detalle"]:
+        tot_d = fmt_soles(k["devoluciones_tot"])
+        items_alerta.append(f"<li><strong>🔄 Devoluciones ({len(al['devoluciones_detalle'])}):</strong> {tot_d}</li>")
+    if al["n_anuladas"] > 0:
+        items_alerta.append(f"<li><strong>🚫 Boletas anuladas:</strong> {al['n_anuladas']}</li>")
+
+    alertas_html = (
+        '<div style="background:#FFFBEB;border:1px solid #FDE68A;border-left:4px solid #D97706;border-radius:8px;padding:12px 16px;margin-top:16px;">'
+        '<div style="font-size:14px;font-weight:700;color:#92400E;margin-bottom:6px;">⚠️ Detalles Importantes y Alertas</div>'
+        f'<ul style="margin:4px 0 0 18px;padding:0;font-size:12.5px;color:#451A03;">{"".join(items_alerta)}</ul>'
+        '</div>'
+    )
+
+    html_body = f"""<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:16px;background:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0F172A;">
+  <div style="max-width:680px;margin:0 auto;background:#F8FAFC;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
+    <div style="background:linear-gradient(135deg,#0F172A,#1E293B);color:#FFFFFF;padding:18px 22px;">
+      <div style="font-size:19px;font-weight:700;">{_esc(titulo_doc)}</div>
+      <div style="font-size:13.5px;color:#CBD5E1;margin-top:4px;">📅 {_esc(datos['etiqueta_periodo'])} · Generado {_esc(datos['generado_en'])} (Hora Perú)</div>
+    </div>
+
+    <div style="padding:18px 20px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <tr>
+          {_card_kpi("Ventas Netas", fmt_soles(k['ventas_netas']), sub_ventas, "#BAE6FD")}
+          {_card_kpi("Ganancia Bruta", fmt_soles(k['ganancia_bruta']), sub_gan, "#E2E8F0")}
+        </tr>
+        <tr>
+          {_card_kpi("Gastos Operativos", fmt_soles(k['gastos_totales']), sub_gastos, "#FED7AA")}
+          {_card_kpi("Utilidad Neta Real", fmt_soles(k['utilidad_neta']), sub_util, color_util_borde)}
+        </tr>
+        <tr>
+          {_card_kpi("Balance Efectivo", fmt_soles(k['balance_efectivo']), f"Ingresos {fmt_soles(k['v_efectivo'])} · Gastos {fmt_soles(k['g_efectivo'])}", "#E2E8F0")}
+          {_card_kpi("Balance Yape / Plin", fmt_soles(k['balance_yape']), f"Ingresos {fmt_soles(k['v_yape'])} · Gastos {fmt_soles(k['g_yape'])}", "#E2E8F0")}
+        </tr>
+      </table>
+
+      <div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;padding:10px 14px;margin-top:8px;font-size:13px;color:#334155;">
+        📦 <strong>Inversión en Compras / Reposición de Mercadería:</strong> {fmt_soles(k['compras_totales'])}
+        <span style="color:#64748B;font-size:12px;">({len(datos['compras_detalle'])} registros; entra como inventario y no se resta como gasto operativo)</span>
+      </div>
+
+      {ia_html}
+      {graficos_html}
+
+      <h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:20px;">💸 Gastos por Tipo y Detalle</h3>
+      {tabla_gt}
+      {tabla_gd}
+
+      <h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:20px;">📦 Compras / Mercadería Ingresada</h3>
+      {tabla_comp}
+
+      <h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:20px;">🏆 Productos Más Vendidos</h3>
+      {tabla_tp}
+
+      {alertas_html}
+
+      <div style="text-align:center;font-size:11.5px;color:#94A3B8;margin-top:20px;">
+        Reporte automático generado para tu Ferretería · Rango SQL: {_esc(datos['fecha_ini'])} a {_esc(datos['fecha_fin'])}
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+    # Texto plano de respaldo
+    lineas_txt = [
+        f"{titulo_doc} — {datos['etiqueta_periodo']}",
+        f"Ventas Netas: {fmt_soles(k['ventas_netas'])} ({k['n_boletas']} boletas | Efectivo {fmt_soles(k['v_efectivo'])} | Yape {fmt_soles(k['v_yape'])})",
+        f"Ganancia Bruta: {fmt_soles(k['ganancia_bruta'])} ({k['margen_pct']:.1f}%)",
+        f"Gastos Operativos: {fmt_soles(k['gastos_totales'])}",
+        f"Utilidad Neta Real: {fmt_soles(k['utilidad_neta'])}",
+        f"Compras / Reposición: {fmt_soles(k['compras_totales'])} ({len(datos['compras_detalle'])} ítems)",
+    ]
+    if analisis_ia and analisis_ia.get("ok"):
+        lineas_txt.append("")
+        lineas_txt.append(f"Análisis IA: {analisis_ia.get('titular', '')}")
+        for p in analisis_ia.get("puntos_clave", []):
+            lineas_txt.append(f"- {p}")
+    if datos["gastos_por_tipo"]:
+        lineas_txt.append("")
+        lineas_txt.append("Gastos por tipo:")
+        for g in datos["gastos_por_tipo"]:
+            lineas_txt.append(f"- {g['categoria']}: {fmt_soles(g['monto'])} ({g['n']})")
+    if datos["compras_detalle"]:
+        lineas_txt.append("")
+        lineas_txt.append("Compras registradas:")
+        for c in datos["compras_detalle"][:15]:
+            lineas_txt.append(f"- {c['producto']} x{fmt_cant(c['cantidad'])}: {fmt_soles(c['costo_total'])}")
+
+    return asunto, html_body, "\n".join(lineas_txt)
+
+
+def _limpiar_destinatarios(raw_to: str) -> list[str]:
+    return [x.strip() for x in re.split(r"[,;]", str(raw_to or "")) if x.strip()]
+
+
+def enviar_correo_informe(
+    asunto: str,
+    html_body: str,
+    texto_plano: str,
+    graficos: dict,
+    config: dict,
+) -> str:
+    """Envía el informe HTML con imágenes inline por Resend API o SMTP (Gmail/Hotmail)."""
+    destinatarios = _limpiar_destinatarios(config.get("email_to", ""))
+    if not destinatarios:
+        raise ValueError("Falta configurar EMAIL_TO con al menos un correo destinatario.")
+
+    resend_key = str(config.get("resend_api_key", "") or "").strip()
+    smtp_user = str(config.get("smtp_user", "") or "").strip()
+    smtp_password = str(config.get("smtp_password", "") or "").strip()
+
+    if resend_key:
+        email_from = str(config.get("email_from", "") or "").strip() or "Ferreteria Control <onboarding@resend.dev>"
+        attachments = []
+        for cid, g_info in (graficos or {}).items():
+            attachments.append(
+                {
+                    "filename": f"{cid}.png",
+                    "content": base64.b64encode(g_info["bytes"]).decode("ascii"),
+                    "content_id": cid,
+                }
+            )
+        payload = {
+            "from": email_from,
+            "to": destinatarios,
+            "subject": asunto,
+            "html": html_body,
+            "text": texto_plano,
+        }
+        if attachments:
+            payload["attachments"] = attachments
+
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {resend_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "FerreteriaControl/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp_body = resp.read().decode("utf-8", errors="replace")
+            return f"Enviado vía Resend ({resp.status}): {resp_body[:120]}"
+        except urllib.error.HTTPError as exc:
+            err_txt = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Error HTTP Resend {exc.code}: {err_txt}") from exc
+
+    if smtp_user and smtp_password:
+        smtp_host = str(config.get("smtp_host", "") or "").strip() or "smtp.gmail.com"
+        try:
+            smtp_port = int(config.get("smtp_port") or 465)
+        except (TypeError, ValueError):
+            smtp_port = 465
+        email_from = str(config.get("email_from", "") or "").strip() or smtp_user
+
+        msg = EmailMessage()
+        msg["Subject"] = asunto
+        msg["From"] = email_from
+        msg["To"] = ", ".join(destinatarios)
+        msg["Message-ID"] = make_msgid()
+        msg.set_content(texto_plano)
+        msg.add_alternative(html_body, subtype="html")
+
+        html_part = msg.get_payload()[1]
+        for cid, g_info in (graficos or {}).items():
+            html_part.add_related(
+                g_info["bytes"],
+                maintype="image",
+                subtype="png",
+                cid=f"<{cid}>",
+                filename=f"{cid}.png",
+            )
+
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as srv:
+                srv.login(smtp_user, smtp_password)
+                srv.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as srv:
+                srv.starttls()
+                srv.login(smtp_user, smtp_password)
+                srv.send_message(msg)
+        return f"Enviado vía SMTP ({smtp_host}:{smtp_port}) a {', '.join(destinatarios)}"
+
+    raise ValueError(
+        "No hay credenciales de envío configuradas. Configura RESEND_API_KEY o bien SMTP_USER + SMTP_PASSWORD."
+    )
