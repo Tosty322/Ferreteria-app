@@ -32,6 +32,7 @@ TEMAS_VISUALES = {
         "subtitulo": "Acero mate y lectura de mostrador",
         "es_oscuro": True,
         "google_fonts": "Barlow:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600;700",
+        "font_display": "'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_sans": "'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_mono": "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace",
         "bg": "#151513",
@@ -66,6 +67,7 @@ TEMAS_VISUALES = {
         "subtitulo": "Claro cálido para luz de tienda",
         "es_oscuro": False,
         "google_fonts": "IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700",
+        "font_display": "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_sans": "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_mono": "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace",
         "bg": "#F4F0E8",
@@ -100,6 +102,7 @@ TEMAS_VISUALES = {
         "subtitulo": "Alto contraste con trazos definidos",
         "es_oscuro": False,
         "google_fonts": "Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700",
+        "font_display": "'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_sans": "'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_mono": "'Space Mono', ui-monospace, SFMono-Regular, monospace",
         "bg": "#ECE9E2",
@@ -134,6 +137,7 @@ TEMAS_VISUALES = {
         "subtitulo": "Sobrio, limpio y corporativo",
         "es_oscuro": False,
         "google_fonts": "DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700",
+        "font_display": "'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_sans": "'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         "font_mono": "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
         "bg": "#F8F9FA",
@@ -162,6 +166,146 @@ TEMAS_VISUALES = {
         "status_local_bg": "rgba(217, 119, 6, 0.10)",
         "status_local_border": "#D97706",
         "status_local_text": "#92400E",
+    },
+    "taller_bronce": {
+        "nombre": "5. Ferretería Clásica (Serif Fraunces & Bronce)",
+        "subtitulo": "Elegancia tradicional de tienda histórica",
+        "es_oscuro": False,
+        "google_fonts": "Fraunces:opsz,wght@9..144,600;9..144,700;9..144,800&family=Source+Sans+3:wght@400;500;600;700&family=Fira+Code:wght@500;600;700",
+        "font_display": "'Fraunces', Georgia, serif",
+        "font_sans": "'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif",
+        "font_mono": "'Fira Code', ui-monospace, monospace",
+        "bg": "#F7F3EB",
+        "sidebar_bg": "#EFE8DA",
+        "surface": "#FFFDF8",
+        "surface_alt": "#F4EDE0",
+        "border": "#D6CBB8",
+        "border_width": "1px",
+        "accent": "#9A5B13",
+        "accent_hover": "#7C470D",
+        "accent_text": "#FFFDF8",
+        "accent_soft": "rgba(154, 91, 19, 0.11)",
+        "accent_selected_text": "#7C470D",
+        "text": "#1F1B16",
+        "text_muted": "#635A4E",
+        "input_bg": "#FFFFFF",
+        "radius": "6px",
+        "radius_sm": "4px",
+        "shadow": "0 1px 3px rgba(31, 27, 22, 0.06)",
+        "table_odd": "#FFFDF8",
+        "table_even": "#F3ECE0",
+        "table_text": "#1F1B16",
+        "status_prod_bg": "rgba(21, 128, 61, 0.10)",
+        "status_prod_border": "#15803D",
+        "status_prod_text": "#166534",
+        "status_local_bg": "rgba(154, 91, 19, 0.12)",
+        "status_local_border": "#9A5B13",
+        "status_local_text": "#7C470D",
+    },
+    "acero_tactico": {
+        "nombre": "6. Acero Técnico (Oswald Condensada & Rojo)",
+        "subtitulo": "Títulos de alto impacto tipo cartel técnico",
+        "es_oscuro": True,
+        "google_fonts": "Oswald:wght@500;600;700&family=Work+Sans:wght@400;500;600;700&family=Roboto+Mono:wght@500;600;700",
+        "font_display": "'Oswald', 'Arial Narrow', sans-serif",
+        "font_sans": "'Work Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        "font_mono": "'Roboto Mono', ui-monospace, monospace",
+        "bg": "#121316",
+        "sidebar_bg": "#0C0D10",
+        "surface": "#1B1D22",
+        "surface_alt": "#23262D",
+        "border": "#343944",
+        "border_width": "1px",
+        "accent": "#DC2626",
+        "accent_hover": "#EF4444",
+        "accent_text": "#FFFFFF",
+        "accent_soft": "rgba(220, 38, 38, 0.16)",
+        "accent_selected_text": "#FCA5A5",
+        "text": "#F3F4F6",
+        "text_muted": "#9CA3AF",
+        "input_bg": "#15171C",
+        "radius": "3px",
+        "radius_sm": "3px",
+        "shadow": "none",
+        "table_odd": "#181A1F",
+        "table_even": "#22252C",
+        "table_text": "#F3F4F6",
+        "status_prod_bg": "rgba(34, 197, 94, 0.14)",
+        "status_prod_border": "#22C55E",
+        "status_prod_text": "#86EFAC",
+        "status_local_bg": "rgba(220, 38, 38, 0.16)",
+        "status_local_border": "#DC2626",
+        "status_local_text": "#FCA5A5",
+    },
+    "plano_arquitecto": {
+        "nombre": "7. Plano Blueprint (Chakra Petch & Azul Técnico)",
+        "subtitulo": "Estética de ingeniería y planos de obra",
+        "es_oscuro": False,
+        "google_fonts": "Chakra+Petch:wght@500;600;700&family=Exo+2:wght@400;500;600;700&family=Share+Tech+Mono",
+        "font_display": "'Chakra Petch', sans-serif",
+        "font_sans": "'Exo 2', -apple-system, BlinkMacSystemFont, sans-serif",
+        "font_mono": "'Share Tech Mono', ui-monospace, monospace",
+        "bg": "#EDF3F8",
+        "sidebar_bg": "#E1ECF4",
+        "surface": "#FFFFFF",
+        "surface_alt": "#F2F7FB",
+        "border": "#9FB3C8",
+        "border_width": "1px",
+        "accent": "#0B4F8A",
+        "accent_hover": "#083C6B",
+        "accent_text": "#FFFFFF",
+        "accent_soft": "rgba(11, 79, 138, 0.11)",
+        "accent_selected_text": "#083C6B",
+        "text": "#102A43",
+        "text_muted": "#486581",
+        "input_bg": "#FFFFFF",
+        "radius": "3px",
+        "radius_sm": "2px",
+        "shadow": "0 1px 2px rgba(16, 42, 67, 0.06)",
+        "table_odd": "#FFFFFF",
+        "table_even": "#EBF2F7",
+        "table_text": "#102A43",
+        "status_prod_bg": "rgba(11, 79, 138, 0.10)",
+        "status_prod_border": "#0B4F8A",
+        "status_prod_text": "#083C6B",
+        "status_local_bg": "rgba(180, 83, 9, 0.10)",
+        "status_local_border": "#B45309",
+        "status_local_text": "#92400E",
+    },
+    "madera_artesanal": {
+        "nombre": "8. Taller Nogal (Bricolage Grotesque & Cobre)",
+        "subtitulo": "Carpintería y herrajes en tono cálido oscuro",
+        "es_oscuro": True,
+        "google_fonts": "Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Nunito+Sans:wght@400;500;600;700&family=Inconsolata:wght@600;700",
+        "font_display": "'Bricolage Grotesque', sans-serif",
+        "font_sans": "'Nunito Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        "font_mono": "'Inconsolata', ui-monospace, monospace",
+        "bg": "#1C1917",
+        "sidebar_bg": "#151210",
+        "surface": "#26211E",
+        "surface_alt": "#302A26",
+        "border": "#453D37",
+        "border_width": "1px",
+        "accent": "#D97742",
+        "accent_hover": "#EA8A55",
+        "accent_text": "#151210",
+        "accent_soft": "rgba(217, 119, 66, 0.16)",
+        "accent_selected_text": "#FDBA8C",
+        "text": "#F5F0EB",
+        "text_muted": "#B0A59B",
+        "input_bg": "#1F1B18",
+        "radius": "9px",
+        "radius_sm": "6px",
+        "shadow": "0 2px 6px rgba(0, 0, 0, 0.28)",
+        "table_odd": "#231E1B",
+        "table_even": "#2E2824",
+        "table_text": "#F5F0EB",
+        "status_prod_bg": "rgba(74, 222, 128, 0.12)",
+        "status_prod_border": "#4ADE80",
+        "status_prod_text": "#86EFAC",
+        "status_local_bg": "rgba(217, 119, 66, 0.16)",
+        "status_local_border": "#D97742",
+        "status_local_text": "#FDBA8C",
     },
 }
 
@@ -198,12 +342,13 @@ def _construir_css_tema(t: dict) -> str:
 
         html, body, .stApp {{
             color-scheme: {color_scheme};
-            font-family: {t["font_sans"]};
+            font-family: {t["font_sans"]} !important;
         }}
 
         .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
             background-color: {t["bg"]} !important;
             color: {t["text"]} !important;
+            font-family: {t["font_sans"]} !important;
         }}
 
         header[data-testid="stHeader"] {{
@@ -237,8 +382,12 @@ def _construir_css_tema(t: dict) -> str:
         [data-testid="stAppViewContainer"] li,
         [data-testid="stAppViewContainer"] label,
         [data-testid="stMarkdownContainer"] p,
-        [data-testid="stMarkdownContainer"] li {{
+        [data-testid="stMarkdownContainer"] li,
+        .stButton button,
+        input,
+        textarea {{
             color: {t["text"]};
+            font-family: {t["font_sans"]} !important;
         }}
         [data-testid="stCaptionContainer"],
         [data-testid="stCaptionContainer"] p {{
@@ -246,15 +395,15 @@ def _construir_css_tema(t: dict) -> str:
         }}
         h1, h2, h3, h4 {{
             color: {t["text"]} !important;
-            font-family: {t["font_sans"]} !important;
-            letter-spacing: -0.02em;
+            font-family: {t["font_display"]} !important;
+            letter-spacing: -0.015em;
         }}
         h2 {{
-            font-size: 1.38rem !important;
+            font-size: 1.42rem !important;
             font-weight: 700 !important;
         }}
         h3 {{
-            font-size: 1.06rem !important;
+            font-size: 1.08rem !important;
             font-weight: 700 !important;
         }}
         code, .ferre-mono {{
@@ -277,11 +426,12 @@ def _construir_css_tema(t: dict) -> str:
             gap: 0.75rem;
         }}
         .ferre-topbar-title {{
-            font-size: 1.28rem;
+            font-family: {t["font_display"]} !important;
+            font-size: 1.32rem;
             font-weight: 800;
             color: {t["text"]} !important;
             margin: 0 !important;
-            letter-spacing: -0.02em;
+            letter-spacing: -0.015em;
             display: flex;
             align-items: center;
             gap: 0.5rem;
@@ -354,7 +504,8 @@ def _construir_css_tema(t: dict) -> str:
             gap: 0.7rem;
         }}
         .sidebar-brand-title {{
-            font-size: 0.98rem;
+            font-family: {t["font_display"]} !important;
+            font-size: 1.02rem;
             font-weight: 800;
             letter-spacing: 0.01em;
             margin: 0 !important;
@@ -429,7 +580,8 @@ def _construir_css_tema(t: dict) -> str:
             white-space: normal !important;
             line-height: 1.25 !important;
         }}
-        [data-testid="stMetricValue"] {{
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricValue"] div {{
             font-family: {t["font_mono"]} !important;
             font-size: 1.28rem !important;
             line-height: 1.25 !important;
