@@ -80,10 +80,6 @@ def _agregar_a_carrito(p_id: int, p_nombre: str, unidad_sel: str, p_stock: float
     st.session_state.carrito_version += 1
 
 
-def _set_pago_con_pos(key_widget: str, monto_val: float):
-    st.session_state[key_widget] = round(float(monto_val), 2)
-
-
 def vista_pos(conn):
     st.header("Caja / Punto de Venta")
 
@@ -347,40 +343,6 @@ def vista_pos(conn):
                 monto_yape = float(total_venta)
             elif metodo_pago == "Efectivo":
                 monto_efectivo = float(total_venta)
-
-            if monto_efectivo > 0:
-                key_pago_con = f"pos_pagocon_v{cv}"
-                st.caption("Pago rápido con billete:")
-                b_cols = st.columns(5)
-                montos_billetes = [("Exacto", monto_efectivo), ("S/ 10", 10.0), ("S/ 20", 20.0), ("S/ 50", 50.0), ("S/ 100", 100.0)]
-                for idx_b, (lbl_b, val_b) in enumerate(montos_billetes):
-                    with b_cols[idx_b]:
-                        st.button(
-                            lbl_b,
-                            key=f"pos_bil_{cv}_{idx_b}",
-                            use_container_width=True,
-                            on_click=_set_pago_con_pos,
-                            args=(key_pago_con, val_b),
-                        )
-
-                col_v1, col_v2 = st.columns(2)
-                with col_v1:
-                    pago_con = st.number_input(
-                        "Cliente entrega en efectivo (S/):",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        format="%.2f",
-                        key=key_pago_con,
-                    )
-                with col_v2:
-                    if pago_con > 0:
-                        if pago_con >= monto_efectivo:
-                            vuelto = pago_con - monto_efectivo
-                            st.success(f"**Vuelto: {fmt_soles(vuelto)}**")
-                        else:
-                            faltante = monto_efectivo - pago_con
-                            st.warning(f"Faltan **{fmt_soles(faltante)}** para cubrir el efectivo.")
 
             col_btn1, col_btn2 = st.columns([2.2, 1])
             with col_btn1:
