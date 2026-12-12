@@ -7,6 +7,7 @@ from modules.db_helpers import (
     obtener_mapa_proveedores_producto,
     resumen_proveedores_texto,
 )
+from modules.estilos import renderizar_kpis_nogal
 from modules.utils import (
     CATEGORIAS_DISPONIBLES,
     flash_success,
@@ -18,7 +19,7 @@ from modules.utils import (
 
 
 def vista_inventario(conn):
-    st.header("📦 Inventario Actual y Stock Total")
+    st.header("Inventario Actual y Stock Total")
     mapa_provs_inv = obtener_mapa_proveedores_producto(conn)
 
     df_prov_inv = conn.query("SELECT id, nombre FROM proveedores ORDER BY nombre ASC", ttl=0)
@@ -35,10 +36,20 @@ def vista_inventario(conn):
         total_items = len(df_todos)
         stock_total_unidades = df_todos["stock"].sum()
         valor_inventario_compra = (df_todos["stock"] * df_todos["precio_compra"]).sum()
-        col_m1, col_m2, col_m3 = st.columns(3)
-        col_m1.metric("Variedad de Productos", f"{total_items} ítems")
-        col_m2.metric("Stock Total de Unidades", fmt_cant(round(float(stock_total_unidades), 2)))
-        col_m3.metric("Valor Inventario (Costo)", fmt_soles(valor_inventario_compra))
+        agotados_cnt = int((df_todos["stock"].fillna(0) <= 0).sum())
+        renderizar_kpis_nogal(
+            [
+                {"label": "Variedad Activa", "value": f"{total_items} ítems", "sub": "productos en catálogo", "tone": "neutral"},
+                {"label": "Stock Total", "value": fmt_cant(round(float(stock_total_unidades), 2)), "sub": "unidades en almacén", "tone": "copper"},
+                {"label": "Valor Inventario (Costo)", "value": fmt_soles(valor_inventario_compra), "sub": "capital invertido en stock", "tone": "sage"},
+                {
+                    "label": "Agotados (Stock 0)",
+                    "value": f"{agotados_cnt} ítems",
+                    "sub": "requieren reposición" if agotados_cnt > 0 else "sin quiebres de stock",
+                    "tone": "crimson" if agotados_cnt > 0 else "sage",
+                },
+            ]
+        )
 
     st.divider()
 
@@ -51,7 +62,7 @@ def vista_inventario(conn):
 
     busqueda_inv = st.text_input("🔍 Buscar producto por nombre o código en el inventario:")
 
-    st.markdown("### ⚠️ Filtro de Alerta por Stock Ideal")
+    st.markdown("### Filtro de Alerta por Stock Ideal")
     porcentaje_filtro = st.slider(
         "Mostrar productos cuyo stock actual sea igual o menor a este % de su Stock Ideal:",
         min_value=0,
@@ -108,14 +119,14 @@ def vista_inventario(conn):
 
 
 def vista_proveedores(conn):
-    st.header("🤝 Gestión y Registro de Proveedores")
+    st.header("Gestión y Registro de Proveedores")
     asegurar_tabla_producto_proveedores(conn)
 
-    tab_reg, tab_edit = st.tabs(["➕ Registrar Nuevo Proveedor", "✏️ Editar o Eliminar Proveedor Existente"])
+    tab_reg, tab_edit = st.tabs(["Registrar Nuevo Proveedor", "Editar o Eliminar Proveedor Existente"])
 
     with tab_reg:
         with st.form("form_proveedor"):
-            st.subheader("➕ Registrar Nuevo Proveedor")
+            st.subheader("Registrar Nuevo Proveedor")
             col_p1, col_p2 = st.columns(2)
             with col_p1:
                 nombre_prov = st.text_input("Nombre / Empresa del Proveedor")
@@ -173,7 +184,7 @@ def vista_proveedores(conn):
             p_dir_act = str(df_prov_edit.loc[idx_p, "direccion"] or "").strip() if pd.notna(df_prov_edit.loc[idx_p, "direccion"]) else ""
 
             with st.form(f"form_editar_proveedor_{p_id_ed}"):
-                st.subheader(f"✏️ Editando Proveedor: {p_nom_act}")
+                st.subheader(f"Editando Proveedor: {p_nom_act}")
                 col_ep1, col_ep2 = st.columns(2)
                 with col_ep1:
                     ed_nom = st.text_input("Nombre / Empresa del Proveedor", value=p_nom_act)
@@ -298,7 +309,7 @@ def vista_proveedores(conn):
                         st.error(f"❌ Error al eliminar el proveedor: {e}")
 
     st.divider()
-    st.subheader("📋 Lista de Proveedores Registrados")
+    st.subheader("Lista de Proveedores Registrados")
     df_proveedores = conn.query(
         """
         SELECT pr.id, TRIM(pr.nombre) AS nombre, pr.contacto, pr.telefono, pr.direccion,
@@ -317,7 +328,7 @@ def vista_proveedores(conn):
 
 
 def vista_registrar_producto(conn):
-    st.header("➕ Registrar Nuevo Producto")
+    st.header("Registrar Nuevo Producto")
     asegurar_tabla_producto_proveedores(conn)
 
     df_prov = conn.query("SELECT id, nombre FROM proveedores ORDER BY nombre ASC", ttl=0)
@@ -393,7 +404,7 @@ def vista_registrar_producto(conn):
 
 
 def vista_modificar_producto(conn):
-    st.header("✏️ Modificar Datos, Categoría, Proveedores o Stock Ideal")
+    st.header("Modificar Datos, Categoría, Proveedores o Stock Ideal")
     asegurar_tabla_producto_proveedores(conn)
 
     if "prod_prov_msg" in st.session_state:
@@ -521,7 +532,7 @@ def vista_modificar_producto(conn):
                 st.warning("⚠️ El código y el nombre no pueden estar vacíos.")
 
     st.divider()
-    st.subheader("🤝 Proveedores y Comparativa de Costos de este Producto")
+    st.subheader("Proveedores y Comparativa de Costos de este Producto")
     st.caption("Asocia 2 o más proveedores a este mismo producto sin duplicar el stock. Las listas de compra sugerirán automáticamente el más económico y te permitirán alternar entre ellos.")
 
     mapa_pp_edit = obtener_mapa_proveedores_producto(conn)
@@ -635,7 +646,7 @@ def vista_modificar_producto(conn):
 
 
 def vista_registrar_compra(conn):
-    st.header("📥 Registrar Compra Manual (Aumentar Stock y Actualizar Costos)")
+    st.header("Registrar Compra Manual (Aumentar Stock y Actualizar Costos)")
     st.caption("💡 ¿Tienes foto o PDF de una boleta de compra? Súbela o tómale foto en **🎙️ Asistente IA (Voz y Boletas)** en el menú lateral.")
 
     busqueda_compra = st.text_input("🔍 Escribe para filtrar producto (ej: 'tubo', 'cemento'):")
@@ -727,7 +738,7 @@ def vista_registrar_compra(conn):
 
 
 def vista_historial_compras(conn):
-    st.header("📋 Historial de Compras y Reposiciones")
+    st.header("Historial de Compras y Reposiciones")
     query_compras = """
         SELECT c.id AS id_compra, c.fecha_hora, p.codigo_interno, p.nombre AS producto,
                c.cantidad, p.unidad_medida, c.precio_compra_anterior, c.precio_compra_nuevo,
@@ -751,7 +762,7 @@ def vista_historial_compras(conn):
 
 
 def vista_actualizar_precios(conn):
-    st.header("🔄 Actualizar Precios y Costos Independiente")
+    st.header("Actualizar Precios y Costos Independiente")
     df_productos = conn.query("SELECT id, codigo_interno, nombre, precio_venta, precio_compra FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%' ORDER BY nombre", ttl=0)
     if df_productos.empty:
         st.info("No hay productos para actualizar.")
@@ -798,7 +809,7 @@ def vista_actualizar_precios(conn):
 
 
 def vista_historial_precios(conn):
-    st.header("📈 Historial de Cambios de Precios")
+    st.header("Historial de Cambios de Precios")
     query = """
         SELECT hp.id, p.codigo_interno, p.nombre, hp.precio_anterior, hp.precio_nuevo, hp.fecha_cambio
         FROM historial_precios hp
@@ -813,7 +824,7 @@ def vista_historial_precios(conn):
 
 
 def vista_eliminar_producto(conn):
-    st.header("🗑️ Eliminar Producto del Inventario")
+    st.header("Eliminar Producto del Inventario")
     st.warning("⚠️ **Precaución:** Se recomienda pasar a stock 0 e inactivar en lugar de eliminar si tiene historial.")
     busqueda_del = st.text_input("🔍 Escribe para buscar el producto que deseas desactivar (por nombre o código):")
     query_del = "SELECT id, codigo_interno, nombre, stock, precio_venta, unidad_medida FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%'"

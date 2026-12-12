@@ -2,7 +2,6 @@ import streamlit as st
 
 from modules.estilos import (
     ICONOS_MENU,
-    TEMAS_VISUALES,
     TEMA_POR_DEFECTO,
     aplicar_tema,
     renderizar_marca_sidebar,
@@ -35,12 +34,10 @@ from modules.vistas_operaciones import (
 # --- CONFIGURACIÓN DE LA PÁGINA ---
 st.set_page_config(
     page_title="Ferretería | Control y Ventas",
-    page_icon="🛠️",
+    page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-st.session_state.setdefault("tema_visual", TEMA_POR_DEFECTO)
 
 conn = conectar_db()
 es_local = es_modo_local(conn)
@@ -95,16 +92,8 @@ def _seleccionar_gestion():
         st.session_state["radio_diarias"] = None
 
 
-renderizar_marca_sidebar(st.session_state.get("tema_visual", TEMA_POR_DEFECTO))
-st.sidebar.markdown('<div class="sidebar-section-label">Estilo Visual (Prueba)</div>', unsafe_allow_html=True)
-tema_sel = st.sidebar.selectbox(
-    "Estilo visual:",
-    list(TEMAS_VISUALES.keys()),
-    format_func=lambda k: TEMAS_VISUALES[k]["nombre"],
-    key="tema_visual",
-    label_visibility="collapsed",
-)
-aplicar_tema(tema_sel)
+aplicar_tema(TEMA_POR_DEFECTO)
+renderizar_marca_sidebar(TEMA_POR_DEFECTO)
 if es_local:
     st.sidebar.warning("**MODO LOCAL (Pruebas)** — No afecta Supabase ni la web en vivo.")
 
@@ -130,7 +119,7 @@ st.sidebar.radio(
 
 menu = st.session_state["menu_actual"]
 
-renderizar_topbar(menu=menu, es_local=es_local, tema_key=tema_sel)
+renderizar_topbar(menu=menu, es_local=es_local, tema_key=TEMA_POR_DEFECTO)
 mostrar_flash()
 
 # --- ENRUTADOR DE VISTAS ---

@@ -13,6 +13,7 @@ from modules.db_helpers import (
     guardar_items_en_lista_final,
     obtener_mapa_proveedores_producto,
 )
+from modules.estilos import renderizar_kpis_nogal
 from modules.ia_gemini import (
     analizar_boleta_con_gemini,
     calcular_metricas_rotacion_productos,
@@ -37,7 +38,7 @@ from modules.utils import (
 
 
 def vista_consultas_y_listas(conn):
-    st.header("🧠 Demanda de Clientes, Informe IA y Listas de Compra")
+    st.header("Demanda de Clientes, Informe IA y Listas de Compra")
     asegurar_tabla_consultas(conn)
     asegurar_tabla_lista_final(conn)
 
@@ -47,16 +48,16 @@ def vista_consultas_y_listas(conn):
         st.success(st.session_state.pop("lista_final_msg"))
 
     tab_consultas, tab_informe_ia, tab_listas_prov, tab_coyuntura, tab_lista_final = st.tabs([
-        "🗣️ Preguntan y No Hay",
-        "🤖 Informe IA",
-        "📦 Sugerencias x Proveedor",
-        "🌦️ Por Coyuntura",
-        "🛒 Mi Lista Final",
+        "Preguntan y No Hay",
+        "Informe IA",
+        "Sugerencias x Proveedor",
+        "Por Coyuntura",
+        "Mi Lista Final",
     ])
 
     # TAB 1: LO QUE PREGUNTAN LOS CLIENTES Y NO HAY
     with tab_consultas:
-        st.subheader("🗣️ Registrar producto que preguntó un cliente y no hay")
+        st.subheader("Registrar producto que preguntó un cliente y no hay")
         st.caption("Anota rápido lo que piden en mostrador. Si otro cliente vuelve a preguntar por lo mismo, solo pulsa **+1** en la lista de abajo.")
 
         with st.form("form_consulta_cliente"):
@@ -103,7 +104,7 @@ def vista_consultas_y_listas(conn):
                     st.warning("⚠️ Escribe qué producto preguntó el cliente.")
 
         st.divider()
-        st.subheader("📋 Demanda Registrada (Ordenada por lo más preguntado)")
+        st.subheader("Demanda Registrada (Ordenada por lo más preguntado)")
 
         col_fc1, col_fc2 = st.columns([2, 1])
         with col_fc1:
@@ -182,7 +183,7 @@ def vista_consultas_y_listas(conn):
 
     # TAB 2: INFORME IA (GEMINI) - QUÉ CONVIENE COMPRAR
     with tab_informe_ia:
-        st.subheader("🤖 Informe Inteligente: ¿Qué te conviene comprar?")
+        st.subheader("Informe Inteligente: ¿Qué te conviene comprar?")
         st.caption("Cruza **lo que preguntan tus clientes**, tus **productos más vendidos y con mejor margen**, tus **faltantes** y tu **stock bajo** usando Gemini.")
 
         api_key_guardada = obtener_gemini_api_key()
@@ -283,7 +284,7 @@ def vista_consultas_y_listas(conn):
 
     # TAB 3: LISTAS DE COMPRA ORDENADAS POR PROVEEDOR (+ ROTACIÓN E IA GEMINI)
     with tab_listas_prov:
-        st.subheader("📦 Listas de Compra Ordenadas por Proveedor")
+        st.subheader("Listas de Compra Ordenadas por Proveedor")
         st.caption("Analiza qué tan rápido rota cada producto, cuántos días de stock te quedan y optimiza tus pedidos por proveedor con **Gemini IA** o con las alertas clásicas de stock ideal.")
 
         def _filas_df_a_lista_final(df_sub):
@@ -461,11 +462,14 @@ def vista_consultas_y_listas(conn):
                 presup_ref = float(meta_ia.get("presupuesto", 0.0) or 0.0)
                 delta_presup = f"Tope: {fmt_soles(presup_ref)}" if presup_ref > 0 else None
 
-                k_ia1, k_ia2, k_ia3, k_ia4 = st.columns(4)
-                k_ia1.metric("🤝 Proveedores a pedir", f"{len(provs_ia_ord)}")
-                k_ia2.metric("🛒 Ítems priorizados IA", f"{len(df_comprar_ia)}")
-                k_ia3.metric("💵 Inversión Optimizada IA", fmt_soles(inv_opt_tot), delta=delta_presup)
-                k_ia4.metric("🛡️ Ahorro en baja rotación", fmt_soles(ahorro_ia))
+                renderizar_kpis_nogal(
+                    [
+                        {"label": "Proveedores a Pedir", "value": f"{len(provs_ia_ord)}", "tone": "copper"},
+                        {"label": "Ítems Priorizados IA", "value": f"{len(df_comprar_ia)}", "tone": "copper"},
+                        {"label": "Inversión Optimizada IA", "value": fmt_soles(inv_opt_tot), "sub": delta_presup or "sin tope fijo", "tone": "sage"},
+                        {"label": "Ahorro en Baja Rotación", "value": fmt_soles(ahorro_ia), "tone": "neutral"},
+                    ]
+                )
 
                 col_ag1, col_ag2 = st.columns(2)
                 with col_ag1:
@@ -749,10 +753,13 @@ def vista_consultas_y_listas(conn):
                     df_pedidos_vista = df_pedidos.copy()
                     proveedores_mostrar = proveedores_unicos
 
-                col_pm1, col_pm2, col_pm3 = st.columns(3)
-                col_pm1.metric("Proveedores con pedido", f"{len(proveedores_mostrar)}")
-                col_pm2.metric("Total ítems a comprar", f"{len(df_pedidos_vista)}")
-                col_pm3.metric("Inversión Estimada (Costo)", fmt_soles(df_pedidos_vista["costo_estimado"].sum()))
+                renderizar_kpis_nogal(
+                    [
+                        {"label": "Proveedores con Pedido", "value": f"{len(proveedores_mostrar)}", "tone": "copper"},
+                        {"label": "Total Ítems a Comprar", "value": f"{len(df_pedidos_vista)}", "tone": "copper"},
+                        {"label": "Inversión Estimada (Costo)", "value": fmt_soles(df_pedidos_vista["costo_estimado"].sum()), "tone": "sage"},
+                    ]
+                )
 
                 col_act_lp1, col_act_lp2 = st.columns(2)
                 with col_act_lp1:
@@ -849,7 +856,7 @@ def vista_consultas_y_listas(conn):
 
     # TAB 4: RECOMENDACIONES POR COYUNTURA (CLIMA / TEMPORADA)
     with tab_coyuntura:
-        st.subheader("🌦️ ¿Qué comprar según la Coyuntura, Clima o Temporada?")
+        st.subheader("¿Qué comprar según la Coyuntura, Clima o Temporada?")
         st.caption("Sugiere qué stock reforzar y qué productos nuevos traer según eventos o temporadas en Perú (El Niño, lluvias, calor/plagas, cortes de agua o luz), **siempre ligados a los rubros y productos que realmente vendes**.")
 
         api_key_guardada = obtener_gemini_api_key()
@@ -1000,7 +1007,7 @@ def vista_consultas_y_listas(conn):
 
     # TAB 5: MI LISTA FINAL DE COMPRAS (TRASLADO + DICTADO IA)
     with tab_lista_final:
-        st.subheader("🛒 Mi Lista de Compras Final")
+        st.subheader("Mi Lista de Compras Final")
         st.caption("Reúne los productos trasladados desde **📦 Sugerencias x Proveedor** más los que **dictes por voz o escribas**. Si el producto está registrado y tiene proveedor, se agrupa automáticamente con su proveedor; si no tiene proveedor o es nuevo, se agrupa aparte en **📦 Productos sin proveedor asignado**.")
 
         api_key_guardada = obtener_gemini_api_key()
@@ -1331,7 +1338,7 @@ def _generar_codigo_unico_boleta(nombre: str, codigos_ocupados_lower: set, fallb
 
 
 def vista_asistente_ia(conn):
-    st.header("🎙️ Asistente IA (Voz, Consultas y Boletas de Compra)")
+    st.header("Asistente IA (Voz, Consultas y Boletas de Compra)")
     st.caption("Habla por micrófono, escribe consultas o instrucciones, o sube/toma foto a tus boletas de compra. **Siempre verás qué cambiará para confirmar antes de guardar.**")
     asegurar_tabla_consultas(conn)
 
@@ -1508,7 +1515,7 @@ def vista_asistente_ia(conn):
     items_ia = st.session_state.get("boleta_items_ia", [])
     if items_ia:
         st.divider()
-        st.subheader(f"🧾 Revisión de Boleta Detectada ({len(items_ia)} ítems)")
+        st.subheader(f"Revisión de Boleta Detectada ({len(items_ia)} ítems)")
         st.write("Revisa cada línea, cambia a **🆕 Crear producto nuevo** cuando haga falta y confirma abajo en **un solo clic**.")
 
         if st.session_state.get("boleta_preview_bytes"):
@@ -1872,7 +1879,7 @@ def vista_asistente_ia(conn):
                     )
 
         st.divider()
-        st.subheader("⚠️ Resumen de cambios que se aplicarán al confirmar")
+        st.subheader("Resumen de cambios que se aplicarán al confirmar")
         if resumen_cambios_boleta:
             mostrar_tabla(pd.DataFrame(resumen_cambios_boleta))
         else:
@@ -2125,24 +2132,31 @@ def vista_asistente_ia(conn):
         datos_acc = res_voz.get("datos") or {}
 
         etiquetas_tipo = {
-            "calculo_o_consulta": "📊 Cálculo / Consulta Financiera",
-            "venta": "🛒 Borrador de Venta (Pendiente de Confirmación)",
-            "consulta_no_hay": "🗣️ Producto que Preguntan y No Hay (Pendiente de Confirmación)",
-            "faltante": "📝 Producto Faltante (Pendiente de Confirmación)",
-            "gasto": "💸 Registro de Gasto (Pendiente de Confirmación)",
-            "compra": "📥 Compra / Reposición (Pendiente de Confirmación)",
-            "no_entendido": "❓ Instrucción no reconocida",
+            "calculo_o_consulta": "Cálculo / Consulta Financiera",
+            "venta": "Borrador de Venta (Pendiente de Confirmación)",
+            "consulta_no_hay": "Producto que Preguntan y No Hay (Pendiente de Confirmación)",
+            "faltante": "Producto Faltante (Pendiente de Confirmación)",
+            "gasto": "Registro de Gasto (Pendiente de Confirmación)",
+            "compra": "Compra / Reposición (Pendiente de Confirmación)",
+            "no_entendido": "Instrucción no reconocida",
         }
-        st.subheader(etiquetas_tipo.get(tipo_acc, "🤖 Resultado del Asistente"))
+        st.subheader(etiquetas_tipo.get(tipo_acc, "Resultado del Asistente"))
         if transcripcion:
             st.info(f"🗣️ **Instrucción entendida:** \"{transcripcion}\"")
 
         if tipo_acc == "calculo_o_consulta":
             if isinstance(metricas_clave, list) and metricas_clave:
-                cols_mk = st.columns(min(len(metricas_clave), 4))
-                for idx_m, mk in enumerate(metricas_clave[:4]):
-                    if isinstance(mk, dict):
-                        cols_mk[idx_m].metric(str(mk.get("label", "Dato")), str(mk.get("valor", "-")))
+                renderizar_kpis_nogal(
+                    [
+                        {
+                            "label": str(mk.get("label", "Dato")),
+                            "value": str(mk.get("valor", "-")),
+                            "tone": "copper",
+                        }
+                        for mk in metricas_clave[:4]
+                        if isinstance(mk, dict)
+                    ]
+                )
             if respuesta_md:
                 with st.container(border=True):
                     st.markdown(respuesta_md)

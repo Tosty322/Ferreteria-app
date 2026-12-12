@@ -926,13 +926,13 @@ def generar_graficos_informe(datos: dict) -> dict:
     comp = datos.get("comparativa") or {}
     hist = comp.get("historico") or {}
     mes_ant = comp.get("mes_anterior") or {}
-    series_comp = [("Actual", [k["ventas_netas"], k["gastos_totales"], k["utilidad_neta"]], "#0284C7")]
+    series_comp = [("Actual", [k["ventas_netas"], k["gastos_totales"], k["utilidad_neta"]], "#D97742")]
     if hist.get("n_periodos", 0) > 0:
         series_comp.append(
             (
                 f"Prom. histórico ({hist['n_periodos']})",
                 [hist["ventas_netas_prom"], hist["gastos_totales_prom"], hist["utilidad_neta_prom"]],
-                "#64748B",
+                "#57534E",
             )
         )
     if mes_ant.get("tiene_datos"):
@@ -940,7 +940,7 @@ def generar_graficos_informe(datos: dict) -> dict:
             (
                 mes_ant.get("etiqueta_base") or f"Mes anterior",
                 [mes_ant["ventas_netas_comp"], mes_ant["gastos_comp"], mes_ant["utilidad_neta_comp"]],
-                "#7C3AED",
+                "#B45309",
             )
         )
     if len(series_comp) >= 2 and (k["ventas_netas"] > 0 or k["gastos_totales"] > 0 or mes_ant.get("tiene_datos")):
@@ -1001,9 +1001,9 @@ def generar_graficos_informe(datos: dict) -> dict:
         fig, ax = plt.subplots(figsize=(7.6, 3.6))
         x = list(range(len(fechas_lbl)))
         w = 0.38
-        ax.bar([i - w / 2 for i in x], v_vals, width=w, color="#0284C7", label="Ventas Netas (S/)")
-        ax.bar([i + w / 2 for i in x], g_vals, width=w, color="#F97316", label="Gastos (S/)")
-        ax.plot(x, u_vals, color="#059669", marker="o", markersize=3.5, linewidth=2, label="Utilidad Neta (S/)")
+        ax.bar([i - w / 2 for i in x], v_vals, width=w, color="#D97742", label="Ventas Netas (S/)")
+        ax.bar([i + w / 2 for i in x], g_vals, width=w, color="#9A3412", label="Gastos (S/)")
+        ax.plot(x, u_vals, color="#15803D", marker="o", markersize=3.5, linewidth=2, label="Utilidad Neta (S/)")
         ax.axhline(0, color="#94A3B8", linewidth=0.8, linestyle="--")
 
         if len(x) > 12:
@@ -1040,7 +1040,7 @@ def generar_graficos_informe(datos: dict) -> dict:
         montos = [g["monto"] for g in top_g]
         alto = max(2.6, 0.45 * len(cats) + 1.1)
         fig, ax = plt.subplots(figsize=(7.2, alto))
-        bars = ax.barh(cats, montos, color="#EA580C", height=0.6)
+        bars = ax.barh(cats, montos, color="#9A3412", height=0.6)
         max_m = max(montos) if montos else 1.0
         for b, val in zip(bars, montos):
             ax.text(
@@ -1075,8 +1075,8 @@ def generar_graficos_informe(datos: dict) -> dict:
         egresos = [k["g_efectivo"], k["g_yape"]]
         x = [0, 1]
         w = 0.32
-        b1 = ax.bar([i - w / 2 for i in x], ingresos, width=w, color="#0EA5E9", label="Ingresos (S/)")
-        b2 = ax.bar([i + w / 2 for i in x], egresos, width=w, color="#F43F5E", label="Gastos (S/)")
+        b1 = ax.bar([i - w / 2 for i in x], ingresos, width=w, color="#D97742", label="Ingresos (S/)")
+        b2 = ax.bar([i + w / 2 for i in x], egresos, width=w, color="#9A3412", label="Gastos (S/)")
         max_v = max(ingresos + egresos + [1.0])
         for b in list(b1) + list(b2):
             h = b.get_height()
@@ -1114,8 +1114,8 @@ def generar_graficos_informe(datos: dict) -> dict:
         y = list(range(len(nombres_c)))
         h = 0.36
         fig, ax = plt.subplots(figsize=(7.4, max(2.8, 0.52 * len(nombres_c) + 1.1)))
-        ax.barh([i + h / 2 for i in y], ing_c, height=h, color="#0284C7", label="Ventas (S/)")
-        ax.barh([i - h / 2 for i in y], gan_c, height=h, color="#10B981", label="Ganancia Bruta (S/)")
+        ax.barh([i + h / 2 for i in y], ing_c, height=h, color="#D97742", label="Ventas (S/)")
+        ax.barh([i - h / 2 for i in y], gan_c, height=h, color="#15803D", label="Ganancia Bruta (S/)")
         ax.set_yticks(y)
         ax.set_yticklabels(nombres_c, fontsize=8.5)
         ax.set_title("Ventas y Ganancia Bruta por Categoría", fontsize=11, fontweight="bold", color="#0F172A", pad=10)
@@ -1138,7 +1138,7 @@ def generar_graficos_informe(datos: dict) -> dict:
         noms = [p["producto"][:30] for p in muestra]
         vals = [p["ingresos"] for p in muestra]
         fig, ax = plt.subplots(figsize=(7.4, max(2.8, 0.45 * len(noms) + 1.1)))
-        bars = ax.barh(noms, vals, color="#2563EB", height=0.6)
+        bars = ax.barh(noms, vals, color="#C2612E", height=0.6)
         max_p = max(vals) if vals else 1.0
         for b, p_item in zip(bars, muestra):
             ax.text(
@@ -1345,16 +1345,16 @@ def renderizar_html_informe(
     al = datos["alertas"]
 
     titulo_map = {
-        "diario": "🛠️ Informe Diario de Cierre",
-        "semanal": "📊 Resumen y Análisis Semanal",
-        "mensual": "📅 Resumen y Análisis Mensual",
+        "diario": "Informe Diario de Cierre",
+        "semanal": "Resumen y Análisis Semanal",
+        "mensual": "Resumen y Análisis Mensual",
     }
     prefijo_asunto = {
         "diario": "Informe Diario",
         "semanal": "Resumen Semanal",
         "mensual": "Resumen Mensual",
     }
-    titulo_doc = titulo_map.get(tipo, "🛠️ Informe Ferretería")
+    titulo_doc = titulo_map.get(tipo, "Informe Ferretería")
     asunto = (
         f"[Ferretería] {prefijo_asunto.get(tipo, 'Informe')}: {datos['etiqueta_periodo']} "
         f"| Ventas {fmt_soles(k['ventas_netas'])} | Utilidad {fmt_soles(k['utilidad_neta'])}"
@@ -1406,9 +1406,9 @@ def renderizar_html_informe(
             f'{f"<br>{d_html}" if d_html else ""}</td>'
         )
 
-    th_cmp = 'style="text-align:left;padding:8px;background:#F1F5F9;color:#334155;font-size:11.5px;border-bottom:1px solid #CBD5E1;"'
-    th_cmp_r = 'style="text-align:right;padding:8px;background:#F1F5F9;color:#334155;font-size:11.5px;border-bottom:1px solid #CBD5E1;"'
-    td_cmp = 'style="padding:7px 8px;border-bottom:1px solid #E2E8F0;font-size:12.5px;color:#0F172A;"'
+    th_cmp = 'style="text-align:left;padding:8px;background:#EFEAE2;color:#1C1917;font-size:11.5px;border-bottom:1px solid #D6CCC2;"'
+    th_cmp_r = 'style="text-align:right;padding:8px;background:#EFEAE2;color:#1C1917;font-size:11.5px;border-bottom:1px solid #D6CCC2;"'
+    td_cmp = 'style="padding:7px 8px;border-bottom:1px solid #E5DDD3;font-size:12.5px;color:#1C1917;"'
 
     h_disp = hist.get("n_periodos", 0) > 0
     m_disp = bool(mes_ant.get("tiene_datos"))
@@ -1429,8 +1429,8 @@ def renderizar_html_informe(
         else ""
     )
     comparativa_html = f"""
-      <h3 style="font-size:15px;color:#0F172A;border-bottom:2px solid #E2E8F0;padding-bottom:4px;margin-top:18px;">📈 Comparativa: Actual vs Promedio Histórico vs Mes Anterior</h3>
-      <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;">
+      <h3 style="font-size:15px;color:#1C1917;border-bottom:2px solid #E5DDD3;padding-bottom:4px;margin-top:18px;">Comparativa: Actual vs Promedio Histórico vs Mes Anterior</h3>
+      <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E5DDD3;border-radius:8px;">
         <thead>
           <tr>
             <th {th_cmp}>Indicador</th>
@@ -1475,11 +1475,11 @@ def renderizar_html_informe(
         pts_li = "".join(f'<li style="margin:4px 0;">{_esc(p)}</li>' for p in analisis_ia.get("puntos_clave", []))
         acc_li = "".join(f'<li style="margin:4px 0;">{_esc(a)}</li>' for a in analisis_ia.get("acciones_sugeridas", []))
         ia_html = f"""
-        <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-left:4px solid #2563EB;border-radius:8px;padding:14px 16px;margin:16px 0;">
-          <div style="font-size:14px;font-weight:700;color:#1E3A8A;margin-bottom:6px;">🧠 Análisis Inteligente (Gemini)</div>
-          <div style="font-size:13.5px;font-weight:600;color:#0F172A;margin-bottom:8px;">{_esc(analisis_ia.get('titular', ''))}</div>
-          {f'<div style="font-size:12.5px;color:#1E293B;"><strong>Hallazgos clave:</strong><ul style="margin:4px 0 8px 18px;padding:0;">{pts_li}</ul></div>' if pts_li else ''}
-          {f'<div style="font-size:12.5px;color:#1E293B;"><strong>Acciones recomendadas:</strong><ul style="margin:4px 0 0 18px;padding:0;">{acc_li}</ul></div>' if acc_li else ''}
+        <div style="background:#FFF7ED;border:1px solid #FDBA8C;border-left:4px solid #D97742;border-radius:8px;padding:14px 16px;margin:16px 0;">
+          <div style="font-size:14px;font-weight:700;color:#9A3412;margin-bottom:6px;">Análisis Inteligente (Gemini)</div>
+          <div style="font-size:13.5px;font-weight:600;color:#1C1917;margin-bottom:8px;">{_esc(analisis_ia.get('titular', ''))}</div>
+          {f'<div style="font-size:12.5px;color:#292524;"><strong>Hallazgos clave:</strong><ul style="margin:4px 0 8px 18px;padding:0;">{pts_li}</ul></div>' if pts_li else ''}
+          {f'<div style="font-size:12.5px;color:#292524;"><strong>Acciones recomendadas:</strong><ul style="margin:4px 0 0 18px;padding:0;">{acc_li}</ul></div>' if acc_li else ''}
         </div>
         """
 
@@ -1618,7 +1618,7 @@ def renderizar_html_informe(
     )
 
     aviso_pdf_html = (
-        '<div style="font-size:12px;color:#93C5FD;margin-top:4px;">📎 Informe completo adjunto en formato PDF.</div>'
+        '<div style="font-size:12px;color:#FDBA8C;margin-top:4px;">Informe completo adjunto en formato PDF.</div>'
         if tiene_pdf
         else ""
     )
@@ -1626,27 +1626,27 @@ def renderizar_html_informe(
     html_body = f"""<!DOCTYPE html>
 <html lang="es">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:16px;background:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0F172A;">
-  <div style="max-width:680px;margin:0 auto;background:#F8FAFC;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
-    <div style="background:linear-gradient(135deg,#0F172A,#1E293B);color:#FFFFFF;padding:18px 22px;">
+<body style="margin:0;padding:16px;background:#F3EFEA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1C1917;">
+  <div style="max-width:680px;margin:0 auto;background:#FAF7F2;border-radius:12px;overflow:hidden;border:1px solid #E5DDD3;">
+    <div style="background:linear-gradient(135deg,#1C1917,#292421);border-bottom:3px solid #D97742;color:#F5F0EB;padding:18px 22px;">
       <div style="font-size:19px;font-weight:700;">{_esc(titulo_doc)}</div>
-      <div style="font-size:13.5px;color:#CBD5E1;margin-top:4px;">📅 {_esc(datos['etiqueta_periodo'])} · Generado {_esc(datos['generado_en'])} (Hora Perú)</div>
+      <div style="font-size:13.5px;color:#D6CCC2;margin-top:4px;">{_esc(datos['etiqueta_periodo'])} · Generado {_esc(datos['generado_en'])} (Hora Perú)</div>
       {aviso_pdf_html}
     </div>
 
     <div style="padding:18px 20px;">
       <table style="width:100%;border-collapse:collapse;">
         <tr>
-          {_card_kpi("Ventas Netas", fmt_soles(k['ventas_netas']), sub_ventas, "#BAE6FD")}
-          {_card_kpi("Ganancia Bruta", fmt_soles(k['ganancia_bruta']), sub_gan, "#E2E8F0")}
+          {_card_kpi("Ventas Netas", fmt_soles(k['ventas_netas']), sub_ventas, "#D97742")}
+          {_card_kpi("Ganancia Bruta", fmt_soles(k['ganancia_bruta']), sub_gan, "#E5DDD3")}
         </tr>
         <tr>
-          {_card_kpi("Gastos Operativos", fmt_soles(k['gastos_totales']), sub_gastos, "#FED7AA")}
+          {_card_kpi("Gastos Operativos", fmt_soles(k['gastos_totales']), sub_gastos, "#B45309")}
           {_card_kpi("Utilidad Neta Real", fmt_soles(k['utilidad_neta']), sub_util, color_util_borde)}
         </tr>
         <tr>
-          {_card_kpi("Balance Efectivo", fmt_soles(k['balance_efectivo']), f"Ingresos {fmt_soles(k['v_efectivo'])} · Gastos {fmt_soles(k['g_efectivo'])}", "#E2E8F0")}
-          {_card_kpi("Balance Yape / Plin", fmt_soles(k['balance_yape']), f"Ingresos {fmt_soles(k['v_yape'])} · Gastos {fmt_soles(k['g_yape'])}", "#E2E8F0")}
+          {_card_kpi("Balance Efectivo", fmt_soles(k['balance_efectivo']), f"Ingresos {fmt_soles(k['v_efectivo'])} · Gastos {fmt_soles(k['g_efectivo'])}", "#E5DDD3")}
+          {_card_kpi("Balance Yape / Plin", fmt_soles(k['balance_yape']), f"Ingresos {fmt_soles(k['v_yape'])} · Gastos {fmt_soles(k['g_yape'])}", "#E5DDD3")}
         </tr>
       </table>
 
@@ -1847,7 +1847,8 @@ def generar_pdf_informe(
     banner.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0F172A")),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1C1917")),
+                ("LINEBELOW", (0, 1), (-1, 1), 2.5, colors.HexColor("#D97742")),
                 ("TOPPADDING", (0, 0), (-1, 0), 10),
                 ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
                 ("LEFTPADDING", (0, 0), (-1, -1), 12),
@@ -1882,9 +1883,9 @@ def generar_pdf_informe(
     kpi_grid.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#CBD5E1")),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FAF7F2")),
+                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#D6CCC2")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E5DDD3")),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("TOPPADDING", (0, 0), (-1, -1), 6),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
@@ -1942,8 +1943,8 @@ def generar_pdf_informe(
     t_cmp.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EFEAE2")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D6CCC2")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -1967,7 +1968,7 @@ def generar_pdf_informe(
     # Análisis IA
     if analisis_ia and analisis_ia.get("ok"):
         elementos_ia = [
-            _p("Análisis Inteligente (Gemini)", ParagraphStyle("FIA", parent=st_th, fontSize=10, textColor=colors.HexColor("#1E3A8A"))),
+            _p("Análisis Inteligente (Gemini)", ParagraphStyle("FIA", parent=st_th, fontSize=10, textColor=colors.HexColor("#9A3412"))),
             Spacer(1, 0.1 * cm),
             _p(analisis_ia.get("titular", ""), ParagraphStyle("FIAT", parent=st_body, fontName=font_bold)),
         ]
@@ -1983,8 +1984,8 @@ def generar_pdf_informe(
         caja_ia.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#EFF6FF")),
-                    ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#93C5FD")),
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF7ED")),
+                    ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#D97742")),
                     ("TOPPADDING", (0, 0), (-1, -1), 8),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
                     ("LEFTPADDING", (0, 0), (-1, -1), 10),
@@ -2020,8 +2021,8 @@ def generar_pdf_informe(
         tbl.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
-                    ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EFEAE2")),
+                    ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#D6CCC2")),
                     ("VALIGN", (0, 0), (-1, -1), "TOP"),
                     ("TOPPADDING", (0, 0), (-1, -1), 4),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 4),

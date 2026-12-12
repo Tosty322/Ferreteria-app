@@ -5,6 +5,7 @@ from sqlalchemy import text
 import streamlit as st
 
 from modules.db_helpers import asegurar_tabla_devoluciones
+from modules.estilos import renderizar_kpis_nogal
 from modules.utils import (
     CATEGORIAS_DISPONIBLES,
     CATEGORIAS_GASTOS,
@@ -33,7 +34,7 @@ MESES_ES = {
 
 
 def vista_pos(conn):
-    st.header("🛒 Caja / Punto de Venta")
+    st.header("Caja / Punto de Venta")
 
     if "pos_success_msg" in st.session_state:
         st.success(st.session_state.pop("pos_success_msg"))
@@ -116,7 +117,7 @@ def vista_pos(conn):
 
     if st.session_state.carrito:
         st.divider()
-        st.subheader("🛍️ Productos en el Ticket Actual")
+        st.subheader("Productos en el Ticket Actual")
 
         cv = st.session_state.carrito_version
         h1, h2, h3, h4, h5 = st.columns([3.5, 1.5, 1.3, 1.3, 0.8])
@@ -167,7 +168,7 @@ def vista_pos(conn):
         total_original = sum(float(it["subtotal"]) for it in st.session_state.carrito)
         st.markdown(f"**Subtotal sin descuento:** {fmt_soles(total_original)}")
 
-        st.subheader("🏷️ Ajuste de Precio / Descuento")
+        st.subheader("Ajuste de Precio / Descuento")
         total_venta = st.number_input(
             "Total Final a Cobrar al Cliente (S/):",
             min_value=0.0,
@@ -177,7 +178,7 @@ def vista_pos(conn):
             key=f"pos_total_v{cv}",
         )
 
-        st.subheader("💳 Modalidad de Pago")
+        st.subheader("Modalidad de Pago")
         metodo_pago = st.selectbox(
             "Forma principal / Tipo",
             ["Efectivo", "Yape / Plin", "Mixto (Yape/Plin + Efectivo)"],
@@ -302,7 +303,7 @@ def vista_pos(conn):
 
 
 def vista_devoluciones(conn):
-    st.header("🔄 Gestión y Registro de Devoluciones")
+    st.header("Gestión y Registro de Devoluciones")
     asegurar_tabla_devoluciones(conn)
 
     busqueda_venta = st.text_input("🔍 Buscar venta por ID de boleta (Ej: 1, 2, 3...):")
@@ -387,7 +388,7 @@ def vista_devoluciones(conn):
     df_detalle["ya_devuelto"] = df_detalle["producto_id"].apply(lambda pid: mapa_ya_dev.get(int(pid), 0.0))
     df_detalle["disponible"] = (df_detalle["cantidad"].astype(float) - df_detalle["ya_devuelto"]).clip(lower=0.0)
 
-    st.subheader(f"📦 Productos de la Boleta #{id_venta_sel:04d}")
+    st.subheader(f"Productos de la Boleta #{id_venta_sel:04d}")
     df_tabla_det = pd.DataFrame(
         {
             "Producto": df_detalle["producto"],
@@ -406,7 +407,7 @@ def vista_devoluciones(conn):
         st.info("✅ Todos los productos de esta boleta ya fueron devueltos en su totalidad. No quedan unidades disponibles para devolver.")
         return
 
-    st.subheader("➕ Registrar Devolución")
+    st.subheader("Registrar Devolución")
     df_disponibles["opcion_prod"] = (
         df_disponibles["producto"]
         + " (Disp: "
@@ -500,7 +501,7 @@ def vista_devoluciones(conn):
 
 
 def vista_historial_ventas(conn):
-    st.header("📊 Historial de Ventas y Anulación de Boletas")
+    st.header("Historial de Ventas y Anulación de Boletas")
     asegurar_tabla_devoluciones(conn)
 
     query_historial_completo = """
@@ -534,7 +535,7 @@ def vista_historial_ventas(conn):
     )
 
     st.divider()
-    st.subheader("⚠️ Anular Boleta / Venta")
+    st.subheader("Anular Boleta / Venta")
     st.write("Si anulas una venta, esta **desaparecerá del Resumen Diario** (descontando el dinero) y **devolverá únicamente el stock pendiente** (descontando lo que ya se haya devuelto antes en Devoluciones).")
 
     df_validas = df_historial[~df_historial["anulada"].astype(bool)].drop_duplicates(subset=["n_boleta"])
@@ -631,10 +632,10 @@ def vista_historial_ventas(conn):
 
 
 def vista_gastos(conn):
-    st.header("💸 Control y Registro de Gastos")
+    st.header("Control y Registro de Gastos")
 
     with st.form("form_gasto"):
-        st.subheader("➕ Registrar Nuevo Gasto")
+        st.subheader("Registrar Nuevo Gasto")
         col_g1, col_g2 = st.columns(2)
         with col_g1:
             categoria_gasto = st.selectbox("Categoría de Gasto", CATEGORIAS_GASTOS)
@@ -677,7 +678,7 @@ def vista_gastos(conn):
                 st.warning("⚠️ Por favor, ingresa un monto mayor a S/ 0.00 y quién registra el gasto.")
 
     st.divider()
-    st.subheader("📋 Historial de Gastos Registrados")
+    st.subheader("Historial de Gastos Registrados")
     filtro_cat_gasto = st.selectbox(
         "📂 Filtrar gastos por categoría:",
         ["Todas las Categorías"] + CATEGORIAS_GASTOS,
@@ -699,7 +700,7 @@ def vista_gastos(conn):
 
 
 def vista_modificar_gastos(conn):
-    st.header("✏️ Modificar o Eliminar Gastos Registrados")
+    st.header("Modificar o Eliminar Gastos Registrados")
 
     col_fg1, _ = st.columns(2)
     with col_fg1:
@@ -760,7 +761,7 @@ def vista_modificar_gastos(conn):
 
     st.divider()
     with st.form(f"form_editar_gasto_{g_id}"):
-        st.subheader(f"📝 Editando Gasto ID: #{g_id}")
+        st.subheader(f"Editando Gasto ID: #{g_id}")
 
         col_e1, col_e2 = st.columns(2)
         with col_e1:
@@ -818,7 +819,7 @@ def vista_modificar_gastos(conn):
 
 
 def vista_resumen_diario(conn):
-    st.header("📊 Resumen Diario y Balance Independiente")
+    st.header("Resumen Diario y Balance Independiente")
 
     col_f1, _ = st.columns(2)
     with col_f1:
@@ -903,35 +904,55 @@ def vista_resumen_diario(conn):
     ganancia_efectivo = venta_efectivo_dia - gasto_efectivo_dia
     ganancia_yape = venta_yape_dia - gasto_yape_dia
 
-    st.subheader(f"📅 Reporte para la fecha: {fecha_str}")
+    st.subheader(f"Reporte para la fecha: {fecha_str}")
 
-    st.markdown("### 📌 Resumen General y Utilidad Real")
-    col_g1, col_g2, col_g3, col_g4 = st.columns(4)
-    col_g1.metric("🛒 Ventas Brutas", fmt_soles(ventas_brutas_dia))
-    col_g2.metric("🔄 Devoluciones", f"- {fmt_soles(devoluciones_dia)}" if devoluciones_dia > 0 else fmt_soles(0))
-    col_g3.metric("✅ Ventas Netas", fmt_soles(ventas_netas_dia))
-    col_g4.metric("💸 Gastos Totales", fmt_soles(gastos_totales_dia))
-
-    col_u1, col_u2, col_u3 = st.columns(3)
-    col_u1.metric("💰 Flujo Neto de Caja", fmt_soles(flujo_neto_dia), help="Ventas Netas (descontando devoluciones) menos Gastos del día.")
-    col_u2.metric("📦 Costo de Mercadería Vendida", fmt_soles(costo_mercaderia_neto))
-    col_u3.metric("📈 Ganancia Bruta (Margen)", fmt_soles(utilidad_bruta_dia), delta=f"{margen_pct:.1f}% margen")
+    st.markdown("### Resumen General y Utilidad Real")
+    renderizar_kpis_nogal(
+        [
+            {"label": "Ventas Brutas", "value": fmt_soles(ventas_brutas_dia), "tone": "copper"},
+            {
+                "label": "Devoluciones",
+                "value": f"- {fmt_soles(devoluciones_dia)}" if devoluciones_dia > 0 else fmt_soles(0),
+                "tone": "crimson" if devoluciones_dia > 0 else "neutral",
+            },
+            {"label": "Ventas Netas", "value": fmt_soles(ventas_netas_dia), "tone": "copper"},
+            {"label": "Gastos Totales", "value": fmt_soles(gastos_totales_dia), "tone": "amber"},
+        ]
+    )
+    renderizar_kpis_nogal(
+        [
+            {"label": "Flujo Neto de Caja", "value": fmt_soles(flujo_neto_dia), "sub": "Ventas Netas menos Gastos del día", "tone": "copper"},
+            {"label": "Costo Mercadería Vendida", "value": fmt_soles(costo_mercaderia_neto), "tone": "neutral"},
+            {
+                "label": "Ganancia Bruta (Margen)",
+                "value": fmt_soles(utilidad_bruta_dia),
+                "sub": f"{margen_pct:.1f}% margen",
+                "tone": "sage" if utilidad_bruta_dia >= 0 else "crimson",
+            },
+        ]
+    )
 
     if devoluciones_dia > 0:
         st.info(f"🔄 Se registraron **{len(df_dev_dia)} devolución(es)** por **{fmt_soles(devoluciones_dia)}**, ya descontadas de las Ventas Netas, Flujo Neto y Margen.")
 
     st.divider()
-    st.markdown("### 💵 Balance en Efectivo")
-    col_1, col_2, col_3 = st.columns(3)
-    col_1.metric("📥 Vendido en Efectivo", fmt_soles(venta_efectivo_dia))
-    col_2.metric("📤 Gastado en Efectivo", fmt_soles(gasto_efectivo_dia))
-    col_3.metric("🪙 Balance Efectivo", fmt_soles(ganancia_efectivo))
-    st.markdown("---")
-    st.markdown("### 📱 Balance en Yape / Plin")
-    col_4, col_5, col_6 = st.columns(3)
-    col_4.metric("📥 Vendido en Yape / Plin", fmt_soles(venta_yape_dia))
-    col_5.metric("📤 Gastado en Yape / Plin", fmt_soles(gasto_yape_dia))
-    col_6.metric("📱 Balance Yape / Plin", fmt_soles(ganancia_yape))
+    st.markdown("### Balance por Medio de Pago")
+    renderizar_kpis_nogal(
+        [
+            {
+                "label": "Balance Efectivo",
+                "value": fmt_soles(ganancia_efectivo),
+                "sub": f"Vendido {fmt_soles(venta_efectivo_dia)} | Gastado {fmt_soles(gasto_efectivo_dia)}",
+                "tone": "sage" if ganancia_efectivo >= 0 else "crimson",
+            },
+            {
+                "label": "Balance Yape / Plin",
+                "value": fmt_soles(ganancia_yape),
+                "sub": f"Vendido {fmt_soles(venta_yape_dia)} | Gastado {fmt_soles(gasto_yape_dia)}",
+                "tone": "copper" if ganancia_yape >= 0 else "crimson",
+            },
+        ]
+    )
     st.divider()
 
     lista_movimientos = []
@@ -976,7 +997,7 @@ def vista_resumen_diario(conn):
 
     df_resumen_combinado = pd.DataFrame(lista_movimientos)
 
-    st.subheader(f"📥 Movimientos Registrados el {fecha_str}")
+    st.subheader(f"Movimientos Registrados el {fecha_str}")
     if not df_resumen_combinado.empty:
         df_resumen_combinado["fecha_hora"] = pd.to_datetime(df_resumen_combinado["fecha_hora"])
         df_resumen_combinado = df_resumen_combinado.sort_values(by="fecha_hora", ascending=False)
@@ -1003,7 +1024,7 @@ def _rango_mes(anio: int, mes: int):
 
 
 def vista_reporte_fechas(conn):
-    st.header("📅 Reporte por Fechas y Cierre Mensual")
+    st.header("Reporte por Fechas y Cierre Mensual")
     st.caption("Consulta ventas netas, costo de mercadería, ganancia real, gastos por categoría/persona, ranking de productos y evolución diaria para cualquier mes o rango.")
 
     hoy = obtener_hora_peru().date()
@@ -1172,43 +1193,63 @@ def vista_reporte_fechas(conn):
     flujo_caja = ventas_netas - gastos_totales - float(costos_fijos_extra)
 
     # KPIs Ejecutivos
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(f"🛒 Ventas Brutas ({n_boletas} bol.)", fmt_soles(ventas_brutas))
-    k2.metric("🔄 Devoluciones", fmt_soles(devoluciones_tot))
-    k3.metric("✅ Ventas Netas", fmt_soles(ventas_netas))
-    k4.metric("📦 Costo Mercadería Vendida", fmt_soles(costo_mercaderia))
-
-    k5, k6, k7, k8 = st.columns(4)
-    k5.metric("📈 Ganancia Bruta (Margen)", fmt_soles(ganancia_bruta), delta=f"{margen_pct:.1f}% margen")
-    k6.metric("💸 Gastos Operativos", fmt_soles(gastos_totales + float(costos_fijos_extra)))
-    k7.metric(
-        "🏆 Utilidad Neta Real",
-        fmt_soles(utilidad_neta),
-        help="Ganancia Bruta menos Gastos Operativos registrados y Costos Fijos ingresados.",
+    renderizar_kpis_nogal(
+        [
+            {"label": f"Ventas Brutas ({n_boletas} bol.)", "value": fmt_soles(ventas_brutas), "tone": "copper"},
+            {
+                "label": "Devoluciones",
+                "value": fmt_soles(devoluciones_tot),
+                "tone": "crimson" if devoluciones_tot > 0 else "neutral",
+            },
+            {"label": "Ventas Netas", "value": fmt_soles(ventas_netas), "tone": "copper"},
+            {"label": "Costo Mercadería Vendida", "value": fmt_soles(costo_mercaderia), "tone": "neutral"},
+        ]
     )
-    k8.metric(
-        "💰 Flujo Neto de Caja",
-        fmt_soles(flujo_caja),
-        help=f"Ventas Netas menos Gastos. Compras de reposición en el período: {fmt_soles(compras_totales)}",
+    renderizar_kpis_nogal(
+        [
+            {"label": "Ganancia Bruta (Margen)", "value": fmt_soles(ganancia_bruta), "sub": f"{margen_pct:.1f}% margen", "tone": "sage"},
+            {"label": "Gastos Operativos", "value": fmt_soles(gastos_totales + float(costos_fijos_extra)), "tone": "amber"},
+            {
+                "label": "Utilidad Neta Real",
+                "value": fmt_soles(utilidad_neta),
+                "sub": "Ganancia bruta menos gastos",
+                "tone": "sage" if utilidad_neta >= 0 else "crimson",
+            },
+            {
+                "label": "Flujo Neto de Caja",
+                "value": fmt_soles(flujo_caja),
+                "sub": f"Compras reposición: {fmt_soles(compras_totales)}",
+                "tone": "copper" if flujo_caja >= 0 else "crimson",
+            },
+        ]
     )
 
     if compras_totales > 0:
         st.caption(f"📥 Inversión adicional registrada en **Compras / Reposición de Stock** durante este período: **{fmt_soles(compras_totales)}** (ingresó como inventario, por eso no se descuenta como gasto operativo).")
 
     st.divider()
-    st.subheader("💳 Resumen por Medio de Pago")
-    mp1, mp2 = st.columns(2)
-    with mp1:
-        st.metric("💵 Balance Efectivo", fmt_soles(v_efectivo - g_efectivo))
-        st.caption(f"📥 Ingresos: **{fmt_soles(v_efectivo)}** | 📤 Gastos: **{fmt_soles(g_efectivo)}**")
-    with mp2:
-        st.metric("📱 Balance Yape / Plin", fmt_soles(v_yape - g_yape))
-        st.caption(f"📥 Ingresos: **{fmt_soles(v_yape)}** | 📤 Gastos: **{fmt_soles(g_yape)}**")
+    st.subheader("Resumen por Medio de Pago")
+    renderizar_kpis_nogal(
+        [
+            {
+                "label": "Balance Efectivo",
+                "value": fmt_soles(v_efectivo - g_efectivo),
+                "sub": f"Ingresos {fmt_soles(v_efectivo)} | Gastos {fmt_soles(g_efectivo)}",
+                "tone": "sage" if (v_efectivo - g_efectivo) >= 0 else "crimson",
+            },
+            {
+                "label": "Balance Yape / Plin",
+                "value": fmt_soles(v_yape - g_yape),
+                "sub": f"Ingresos {fmt_soles(v_yape)} | Gastos {fmt_soles(g_yape)}",
+                "tone": "copper" if (v_yape - g_yape) >= 0 else "crimson",
+            },
+        ]
+    )
 
     tab_dias, tab_prods, tab_gastos = st.tabs([
-        "📆 Evolución Día por Día",
-        "🏆 Productos Más Vendidos y Rentables",
-        "💸 Desglose de Gastos",
+        "Evolución Día por Día",
+        "Productos Más Vendidos y Rentables",
+        "Desglose de Gastos",
     ])
 
     # Preparar tabla diaria
@@ -1383,10 +1424,10 @@ def vista_reporte_fechas(conn):
 
 
 def vista_faltantes(conn):
-    st.header("📝 Apuntar y Gestionar Productos Faltantes")
+    st.header("Apuntar y Gestionar Productos Faltantes")
 
     with st.form("form_faltante"):
-        st.subheader("➕ Anotar nuevo producto que falta")
+        st.subheader("Anotar nuevo producto que falta")
         col_f1, col_f2 = st.columns(2)
         with col_f1:
             nombre_faltante = st.text_input("Nombre del producto o material que falta")
@@ -1429,7 +1470,7 @@ def vista_faltantes(conn):
                 st.warning("⚠️ Por favor, completa al menos el 'Nombre del producto' y 'Tu nombre'.")
 
     st.divider()
-    st.subheader("📋 Lista Actual de Productos Faltantes")
+    st.subheader("Lista Actual de Productos Faltantes")
 
     col_filt_1, col_filt_2 = st.columns(2)
     with col_filt_1:
@@ -1457,7 +1498,7 @@ def vista_faltantes(conn):
 
     mostrar_tabla(df_faltantes)
     st.markdown("---")
-    st.subheader("🗑 Marcar como Solucionado / Eliminar Faltante")
+    st.subheader("Marcar como Solucionado / Eliminar Faltante")
     df_faltantes["opcion_eliminar_faltante"] = (
         "["
         + df_faltantes["fecha_hora"].astype(str)

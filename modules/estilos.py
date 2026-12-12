@@ -1,6 +1,11 @@
+import html as html_lib
+
 import streamlit as st
 
 from modules.utils import obtener_hora_peru
+
+NOMBRE_FERRETERIA = "FERRETERÍA"
+SUBTITULO_FERRETERIA = "Mostrador e Inventario"
 
 ICONOS_MENU = {
     "Registrar Venta (POS)": "▸",
@@ -24,7 +29,7 @@ ICONOS_MENU = {
     "Eliminar Producto": "×",
 }
 
-TEMA_POR_DEFECTO = "taller_industrial"
+TEMA_POR_DEFECTO = "madera_artesanal"
 
 TEMAS_VISUALES = {
     "taller_industrial": {
@@ -329,6 +334,13 @@ def _construir_css_tema(t: dict) -> str:
     btn_sec_hover = t["surface_alt"] if not t["es_oscuro"] else t["border"]
     header_icon_color = t["text"]
 
+    textura_fondo = (
+        "background-image: radial-gradient(rgba(245, 240, 235, 0.032) 1px, transparent 0);"
+        "background-size: 22px 22px;"
+        if t["es_oscuro"]
+        else ""
+    )
+
     return f"""
         <style>
         @import url('https://fonts.googleapis.com/css2?family={t["google_fonts"]}&display=swap');
@@ -347,6 +359,7 @@ def _construir_css_tema(t: dict) -> str:
 
         .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
             background-color: {t["bg"]} !important;
+            {textura_fondo}
             color: {t["text"]} !important;
             font-family: {t["font_sans"]} !important;
         }}
@@ -779,8 +792,78 @@ def _construir_css_tema(t: dict) -> str:
             background-color: {t["surface_alt"]} !important;
             border-left: 3px solid {t["accent"]} !important;
         }}
+
+        /* Tarjetas KPI a medida Taller Nogal */
+        .nogal-kpi-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+            gap: 0.75rem;
+            margin: 0.45rem 0 0.9rem 0;
+        }}
+        .nogal-kpi-card {{
+            background-color: {t["surface"]};
+            border: {t["border_width"]} solid {t["border"]};
+            border-top: 3px solid var(--kpi-tone, {t["accent"]});
+            border-radius: {t["radius"]};
+            padding: 0.85rem 1rem;
+            box-shadow: {t["shadow"]};
+        }}
+        .nogal-kpi-label {{
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: {t["text_muted"]};
+            line-height: 1.25;
+        }}
+        .nogal-kpi-value {{
+            font-family: {t["font_mono"]} !important;
+            font-size: 1.36rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            color: {t["text"]};
+            margin-top: 0.25rem;
+            line-height: 1.2;
+        }}
+        .nogal-kpi-sub {{
+            font-size: 0.78rem;
+            color: {t["text_muted"]};
+            margin-top: 0.3rem;
+            line-height: 1.3;
+        }}
         </style>
         """
+
+
+_TONOS_KPI = {
+    "copper": "#D97742",
+    "sage": "#4ADE80",
+    "amber": "#F59E0B",
+    "crimson": "#F87171",
+    "neutral": "#78716C",
+}
+
+
+def renderizar_kpis_nogal(tarjetas: list[dict]):
+    """Renderiza una grilla responsive de tarjetas KPI a medida Taller Nogal."""
+    if not tarjetas:
+        return
+    bloques = []
+    for t_card in tarjetas:
+        lbl = html_lib.escape(str(t_card.get("label", "")))
+        val = html_lib.escape(str(t_card.get("value", "")))
+        sub = str(t_card.get("sub", "") or "").strip()
+        tone_key = str(t_card.get("tone", "copper") or "copper")
+        tone_color = _TONOS_KPI.get(tone_key, tone_key if tone_key.startswith("#") else "#D97742")
+        sub_html = f'<div class="nogal-kpi-sub">{html_lib.escape(sub)}</div>' if sub else ""
+        bloques.append(
+            f'<div class="nogal-kpi-card" style="--kpi-tone:{tone_color};">'
+            f'<div class="nogal-kpi-label">{lbl}</div>'
+            f'<div class="nogal-kpi-value">{val}</div>'
+            f'{sub_html}'
+            f'</div>'
+        )
+    st.markdown(f'<div class="nogal-kpi-grid">{"".join(bloques)}</div>', unsafe_allow_html=True)
 
 
 def aplicar_tema(tema_key: str | None = None):
@@ -809,8 +892,8 @@ def renderizar_marca_sidebar(tema_key: str | None = None):
         <div class="sidebar-brand">
             <div>{svg_logo}</div>
             <div>
-                <p class="sidebar-brand-title">FERRETERÍA</p>
-                <p class="sidebar-brand-sub">Mostrador e Inventario</p>
+                <p class="sidebar-brand-title">{html_lib.escape(NOMBRE_FERRETERIA)}</p>
+                <p class="sidebar-brand-sub">{html_lib.escape(SUBTITULO_FERRETERIA)}</p>
             </div>
         </div>
         """,
