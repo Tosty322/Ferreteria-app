@@ -14,6 +14,7 @@ from modules.utils import (
     fmt_cant,
     fmt_soles,
     mostrar_tabla,
+    normalizar_texto,
     obtener_hora_peru,
 )
 
@@ -53,24 +54,37 @@ def vista_inventario(conn):
 
     st.divider()
 
+    estado_inv = st.radio(
+        "Estado de stock:",
+        ["Todos", "Agotados (0)", "Stock bajo", "Stock saludable"],
+        horizontal=True,
+        key="inv_estado_rapido",
+    )
+
     col_f1, col_f2 = st.columns(2)
     with col_f1:
-        cat_filtro_inv = st.selectbox("📂 Filtrar por categoría:", ["Todas las Categorías"] + CATEGORIAS_DISPONIBLES, key="filtro_inv")
+        cat_filtro_inv = st.selectbox("Filtrar por categoría:", ["Todas las Categorías"] + CATEGORIAS_DISPONIBLES, key="filtro_inv")
     with col_f2:
         lista_prov_nombres = ["Todos los Proveedores"] + list(proveedores_filtro_dict.keys())
-        prov_filtro_inv = st.selectbox("🤝 Filtrar por proveedor:", lista_prov_nombres, key="filtro_prov_inv")
+        prov_filtro_inv = st.selectbox("Filtrar por proveedor:", lista_prov_nombres, key="filtro_prov_inv")
 
-    busqueda_inv = st.text_input("🔍 Buscar producto por nombre o código en el inventario:")
-
-    st.markdown("### Filtro de Alerta por Stock Ideal")
-    porcentaje_filtro = st.slider(
-        "Mostrar productos cuyo stock actual sea igual o menor a este % de su Stock Ideal:",
-        min_value=0,
-        max_value=200,
-        value=100,
-        step=5,
-        help="100% significa productos en o por debajo de su stock ideal.",
+    busqueda_inv = st.text_input(
+        "Buscar producto por nombre, código o proveedor (sin tildes):",
+        placeholder="Ej: tubo 4, cemento, a&a...",
+        key="inv_busq_libre",
     )
+
+    with st.expander("Filtro avanzado por % de Stock Ideal", expanded=False):
+        usar_filtro_pct = st.checkbox("Activar límite máximo por % de Stock Ideal", value=False, key="inv_usar_pct")
+        porcentaje_filtro = st.slider(
+            "Mostrar productos cuyo stock actual sea igual o menor a este % de su Stock Ideal:",
+            min_value=0,
+            max_value=200,
+            value=100,
+            step=5,
+            disabled=not usar_filtro_pct,
+            help="100% significa productos en o por debajo de su stock ideal.",
+        )
 
     query = """
         SELECT p.id, p.codigo_interno, p.nombre, p.categoria, p.unidad_medida,
@@ -92,9 +106,7 @@ def vista_inventario(conn):
                 SELECT 1 FROM producto_proveedores pp WHERE pp.producto_id = p.id AND pp.proveedor_id = :prov_id
             ))"""
             params["prov_id"] = int(prov_id_sel)
-    if busqueda_inv:
-        query += " AND (LOWER(p.nombre) LIKE LOWER(:busq) OR LOWER(p.codigo_interno) LIKE LOWER(:busq))"
-        params["busq"] = f"%{busqueda_inv}%"
+    query += " ORDER BY p.nombre ASC"
 
     df_productos = conn.query(query, params=params, ttl=0)
 
@@ -108,9 +120,37 @@ def vista_inventario(conn):
             lambda row: resumen_proveedores_texto(mapa_provs_inv.get(int(row["id"]), [])) if mapa_provs_inv.get(int(row["id"])) else (row["proveedor"] or "Sin proveedor"),
             axis=1,
         )
-        df_productos = df_productos[
-            (df_productos["stock_ideal"] == 0) | (df_productos["% del Stock Ideal"] <= porcentaje_filtro)
-        ]
+
+        def _estado_stock(row) -> str:
+            stk = float(row["stock"] or 0)
+            ideal = float(row["stock_ideal"] or 0)
+            if stk <= 0:
+                return "Agotado"
+            if ideal > 0 and stk <= ideal:
+                return "Bajo"
+            return "OK"
+
+        df_productos["Estado"] = df_productos.apply(_estado_stock, axis=1)
+
+        if estado_inv == "Agotados (0)":
+            df_productos = df_productos[df_productos["Estado"] == "Agotado"]
+        elif estado_inv == "Stock bajo":
+            df_productos = df_productos[df_productos["Estado"] == "Bajo"]
+        elif estado_inv == "Stock saludable":
+            df_productos = df_productos[df_productos["Estado"] == "OK"]
+
+        if busqueda_inv and busqueda_inv.strip():
+            tokens_inv = [t for t in normalizar_texto(busqueda_inv).split() if t]
+            if tokens_inv:
+                def _match_inv(row) -> bool:
+                    txt = normalizar_texto(f"{row['nombre']} {row['codigo_interno']} {row['categoria']} {row['proveedor']}")
+                    return all(tok in txt for tok in tokens_inv)
+                df_productos = df_productos[df_productos.apply(_match_inv, axis=1)]
+
+        if usar_filtro_pct:
+            df_productos = df_productos[
+                (df_productos["stock_ideal"] == 0) | (df_productos["% del Stock Ideal"] <= porcentaje_filtro)
+            ]
 
     if df_productos.empty:
         st.info("No se encontraron productos con ese criterio o filtro de stock ideal.")

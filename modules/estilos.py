@@ -8,8 +8,17 @@ NOMBRE_FERRETERIA = "FERRETERÍA"
 SUBTITULO_FERRETERIA = "Mostrador e Inventario"
 
 ICONOS_MENU = {
-    "Registrar Venta (POS)": "▸",
+    "Caja (POS)": "▸",
     "Asistente IA (Voz y Boletas)": "◈",
+    "Gastos": "▪",
+    "Reportes y Caja": "▤",
+    "Ventas y Devoluciones": "≡",
+    "Inventario": "▦",
+    "Compras y Reposición": "▾",
+    "Faltantes y Pedidos IA": "◉",
+    "Proveedores": "◈",
+    # Retrocompatibilidad
+    "Registrar Venta (POS)": "▸",
     "Control de Gastos": "▪",
     "Modificar / Eliminar Gastos": "◇",
     "Resumen Diario": "▤",
@@ -830,6 +839,58 @@ def _construir_css_tema(t: dict) -> str:
             color: {t["text_muted"]};
             margin-top: 0.3rem;
             line-height: 1.3;
+        }}
+
+        /* Píldoras horizontales en vista principal (sub-navegación, pagos, filtros) */
+        [data-testid="stMain"] [data-testid="stRadio"] > div[role="radiogroup"] {{
+            gap: 0.42rem !important;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label {{
+            background-color: {t["surface_alt"]};
+            border: 1px solid {t["border"]};
+            border-radius: {t["radius_sm"]};
+            padding: 0.36rem 0.78rem !important;
+            cursor: pointer;
+            transition: background-color 0.12s ease, border-color 0.12s ease;
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label:hover {{
+            border-color: {t["accent"]};
+            background-color: {t["accent_soft"]};
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label:has(input:checked) {{
+            background-color: {t["accent_soft"]};
+            border-color: {t["accent"]};
+        }}
+        [data-testid="stMain"] [data-testid="stRadio"] label:has(input:checked) p {{
+            color: {t["accent_selected_text"]} !important;
+            font-weight: 700 !important;
+        }}
+
+        /* Total de caja registradora POS */
+        .nogal-ticket-box {{
+            background-color: {t["sidebar_bg"]};
+            border: 1px solid {t["accent"]};
+            border-radius: {t["radius"]};
+            padding: 0.7rem 1rem;
+            margin: 0.55rem 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 0.5rem;
+        }}
+        .nogal-ticket-lbl {{
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: {t["text_muted"]};
+        }}
+        .nogal-ticket-total {{
+            font-family: {t["font_mono"]} !important;
+            font-size: 1.55rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            color: {t["accent_selected_text"]};
         }}
         </style>
         """

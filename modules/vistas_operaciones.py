@@ -13,6 +13,7 @@ from modules.utils import (
     fmt_cant,
     fmt_soles,
     mostrar_tabla,
+    normalizar_texto,
     obtener_hora_peru,
     rango_fechas_sql,
 )
@@ -33,273 +34,408 @@ MESES_ES = {
 }
 
 
+def _es_unidad_fraccionable(unidad: str) -> bool:
+    u = str(unidad or "").strip().lower()
+    return u in ("metro", "kilo", "litro", "m", "kg", "l")
+
+
+def _filtrar_df_productos_texto(df: pd.DataFrame, texto_busq: str, cols_busq=("nombre", "codigo_interno")) -> pd.DataFrame:
+    if df is None or df.empty or not str(texto_busq or "").strip():
+        return df
+    tokens = [t for t in normalizar_texto(texto_busq).split() if t]
+    if not tokens:
+        return df
+
+    def _coincide(row) -> bool:
+        combinado = normalizar_texto(" ".join(str(row.get(c, "") or "") for c in cols_busq))
+        return all(tok in combinado for tok in tokens)
+
+    mask = df.apply(_coincide, axis=1)
+    return df[mask].copy()
+
+
+def _agregar_a_carrito(p_id: int, p_nombre: str, unidad_sel: str, p_stock: float, p_precio: float, p_costo: float, cant_add: float):
+    existente = next((it for it in st.session_state.carrito if it["id"] == p_id), None)
+    cant_total = float(cant_add) + (float(existente["cantidad"]) if existente else 0.0)
+    if cant_total > p_stock:
+        st.session_state["pos_stock_warn"] = (
+            f"Stock insuficiente en '{p_nombre}' ({fmt_cant(p_stock)} {unidad_sel} disponibles). Se agregó al ticket y quedará en 0."
+        )
+    if existente:
+        existente["cantidad"] = cant_total
+        existente["subtotal"] = float(cant_total * float(existente["precio"]))
+    else:
+        st.session_state.carrito.append(
+            {
+                "id": int(p_id),
+                "nombre": str(p_nombre),
+                "unidad": str(unidad_sel),
+                "cantidad": float(cant_add),
+                "precio": float(p_precio),
+                "costo": float(p_costo),
+                "subtotal": float(cant_add) * float(p_precio),
+            }
+        )
+    st.session_state.carrito_version += 1
+
+
+def _set_pago_con_pos(key_widget: str, monto_val: float):
+    st.session_state[key_widget] = round(float(monto_val), 2)
+
+
 def vista_pos(conn):
     st.header("Caja / Punto de Venta")
 
     if "pos_success_msg" in st.session_state:
         st.success(st.session_state.pop("pos_success_msg"))
+    if "pos_stock_warn" in st.session_state:
+        st.warning(st.session_state.pop("pos_stock_warn"))
 
     if "carrito" not in st.session_state:
         st.session_state.carrito = []
     if "carrito_version" not in st.session_state:
         st.session_state.carrito_version = 0
 
-    filtro_pos = st.text_input("🔍 Escribe para filtrar producto (ej: 'cemento', 'clavo'):")
-    query_pos = "SELECT id, codigo_interno, nombre, stock, precio_venta, precio_compra, unidad_medida FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%'"
-    params_pos = {}
-    if filtro_pos:
-        query_pos += " AND (LOWER(nombre) LIKE LOWER(:busq) OR LOWER(codigo_interno) LIKE LOWER(:busq))"
-        params_pos["busq"] = f"%{filtro_pos}%"
-    query_pos += " ORDER BY nombre"
-    df_productos = conn.query(query_pos, params=params_pos, ttl=0)
-
-    if df_productos.empty:
-        st.warning("No se encontró ningún producto activo con ese criterio.")
-    else:
-        opciones_pos = (
-            df_productos["nombre"]
-            + " ➡️ ["
-            + df_productos["unidad_medida"]
-            + "]"
-            + " | Stock: "
-            + df_productos["stock"].apply(fmt_cant)
-            + " | Venta: "
-            + df_productos["precio_venta"].apply(fmt_soles)
-            + " | Costo: "
-            + df_productos["precio_compra"].apply(fmt_soles)
+    df_todos_pos = conn.query(
+        "SELECT id, codigo_interno, nombre, stock, precio_venta, precio_compra, unidad_medida FROM productos WHERE UPPER(nombre) NOT LIKE '%[INACTIVO]%' ORDER BY nombre",
+        ttl=0,
+    )
+    try:
+        df_top_ids = conn.query(
+            """
+            SELECT dv.producto_id, SUM(dv.cantidad) AS total_v
+            FROM detalle_ventas dv
+            JOIN ventas v ON dv.venta_id = v.id
+            WHERE (v.anulada IS NULL OR v.anulada = FALSE)
+            GROUP BY dv.producto_id
+            ORDER BY total_v DESC
+            LIMIT 8
+            """,
+            ttl=0,
         )
-        df_productos["opcion_pos"] = opciones_pos
+    except Exception:
+        df_top_ids = pd.DataFrame()
 
-        col_select, col_cant = st.columns([3, 1])
-        with col_select:
-            prod_elegido = st.selectbox("Selecciona el producto filtrado:", df_productos["opcion_pos"])
-        with col_cant:
-            idx_sel = df_productos[df_productos["opcion_pos"] == prod_elegido].index[0]
-            unidad_sel = df_productos.loc[idx_sel, "unidad_medida"]
-            cantidad_vender = st.number_input(
-                f"Cantidad ({unidad_sel})",
-                min_value=0.00001,
-                value=1.0,
-                step=0.5,
-                format="%.5f",
-            )
-        if st.button("➕ Agregar al Carrito"):
-            p_id = int(df_productos.loc[idx_sel, "id"])
-            p_nombre = df_productos.loc[idx_sel, "nombre"]
-            p_stock = float(df_productos.loc[idx_sel, "stock"])
-            p_precio = float(df_productos.loc[idx_sel, "precio_venta"])
-            p_costo = float(df_productos.loc[idx_sel, "precio_compra"])
+    col_cat, col_ticket = st.columns([1.3, 1.15], gap="large")
 
-            existente = next((it for it in st.session_state.carrito if it["id"] == p_id), None)
-            cantidad_total_en_carrito = float(cantidad_vender) + (existente["cantidad"] if existente else 0.0)
-            if cantidad_total_en_carrito > p_stock:
-                st.warning(
-                    f"⚠️ Stock insuficiente ({fmt_cant(p_stock)} {unidad_sel} disponibles). Se agregará al carrito y el stock quedará en 0."
+    with col_cat:
+        with st.container(border=True):
+            col_b1, col_b2 = st.columns([3.2, 1.1])
+            with col_b1:
+                filtro_pos = st.text_input(
+                    "Buscar producto (nombre o código, sin tildes)",
+                    placeholder="Ej: tubo 4, cemento sol, klerat...",
+                    key="pos_busq_rapida",
                 )
+            with col_b2:
+                st.write("")
+                ver_costos = st.checkbox("Ver costos", value=False, key="pos_ver_costos")
 
-            if existente:
-                existente["cantidad"] = cantidad_total_en_carrito
-                existente["subtotal"] = float(existente["cantidad"] * existente["precio"])
+            df_filtrados = _filtrar_df_productos_texto(df_todos_pos, filtro_pos)
+
+            if df_filtrados.empty:
+                st.info("No se encontró ningún producto activo con esa búsqueda. Puedes anotarlo en Faltantes y Pedidos IA -> Preguntan y No Hay.")
             else:
-                st.session_state.carrito.append(
-                    {
-                        "id": p_id,
-                        "nombre": p_nombre,
-                        "unidad": unidad_sel,
-                        "cantidad": float(cantidad_vender),
-                        "precio": p_precio,
-                        "costo": p_costo,
-                        "subtotal": float(cantidad_vender * p_precio),
-                    }
-                )
-            st.session_state.carrito_version += 1
-            st.rerun()
-
-    if st.session_state.carrito:
-        st.divider()
-        st.subheader("Productos en el Ticket Actual")
-
-        cv = st.session_state.carrito_version
-        h1, h2, h3, h4, h5 = st.columns([3.5, 1.5, 1.3, 1.3, 0.8])
-        h1.markdown("**Producto**")
-        h2.markdown("**Cantidad**")
-        h3.markdown("**P. Unit.**")
-        h4.markdown("**Subtotal**")
-        h5.markdown("**Quitar**")
-
-        item_a_quitar = None
-        cantidad_cambio = False
-        for i, item in enumerate(st.session_state.carrito):
-            with st.container(border=True):
-                c1, c2, c3, c4, c5 = st.columns([3.5, 1.5, 1.3, 1.3, 0.8])
-                unidad_txt = item.get("unidad", "Unid.")
-                with c1:
-                    st.write(f"{item['nombre']} *({unidad_txt})*")
-                with c2:
-                    nueva_cant = st.number_input(
-                        f"cant_{i}",
-                        min_value=0.00001,
-                        value=float(item["cantidad"]),
-                        step=0.5,
-                        format="%.5f",
-                        key=f"pos_cant_{cv}_{i}_{item['id']}",
-                        label_visibility="collapsed",
+                if ver_costos:
+                    df_filtrados["opcion_pos"] = (
+                        df_filtrados["nombre"]
+                        + " ["
+                        + df_filtrados["unidad_medida"]
+                        + "] · Stock: "
+                        + df_filtrados["stock"].apply(fmt_cant)
+                        + " · Venta: "
+                        + df_filtrados["precio_venta"].apply(fmt_soles)
+                        + " · Costo: "
+                        + df_filtrados["precio_compra"].apply(fmt_soles)
                     )
-                    if abs(nueva_cant - float(item["cantidad"])) > 1e-9:
-                        item["cantidad"] = float(nueva_cant)
-                        item["subtotal"] = float(nueva_cant * item["precio"])
-                        cantidad_cambio = True
-                with c3:
-                    st.write(fmt_soles(item["precio"]))
-                with c4:
-                    st.write(f"**{fmt_soles(item['subtotal'])}**")
-                with c5:
-                    if st.button("❌", key=f"pos_del_{cv}_{i}_{item['id']}", help="Quitar este producto del ticket"):
+                else:
+                    df_filtrados["opcion_pos"] = (
+                        df_filtrados["nombre"]
+                        + " ["
+                        + df_filtrados["unidad_medida"]
+                        + "] · Stock: "
+                        + df_filtrados["stock"].apply(fmt_cant)
+                        + " · "
+                        + df_filtrados["precio_venta"].apply(fmt_soles)
+                    )
+
+                col_sel, col_cnt = st.columns([2.8, 1.1])
+                with col_sel:
+                    prod_elegido = st.selectbox("Producto encontrado:", df_filtrados["opcion_pos"], key="pos_sel_prod")
+                idx_sel = df_filtrados[df_filtrados["opcion_pos"] == prod_elegido].index[0]
+                row_sel = df_filtrados.loc[idx_sel]
+                unidad_sel = str(row_sel["unidad_medida"] or "Unidad")
+                es_frac = _es_unidad_fraccionable(unidad_sel)
+
+                with col_cnt:
+                    if es_frac:
+                        cantidad_vender = st.number_input(
+                            f"Cant. ({unidad_sel})",
+                            min_value=0.05,
+                            value=1.0,
+                            step=0.5,
+                            format="%.2f",
+                            key=f"pos_qty_f_{int(row_sel['id'])}",
+                        )
+                    else:
+                        cantidad_vender = st.number_input(
+                            f"Cant. ({unidad_sel})",
+                            min_value=1.0,
+                            value=1.0,
+                            step=1.0,
+                            format="%.0f",
+                            key=f"pos_qty_i_{int(row_sel['id'])}",
+                        )
+
+                if st.button("Agregar al ticket", type="primary", use_container_width=True, key="pos_btn_add_main"):
+                    _agregar_a_carrito(
+                        int(row_sel["id"]),
+                        row_sel["nombre"],
+                        unidad_sel,
+                        float(row_sel["stock"]),
+                        float(row_sel["precio_venta"]),
+                        float(row_sel["precio_compra"]),
+                        float(cantidad_vender),
+                    )
+                    st.rerun()
+
+        if not df_todos_pos.empty and not df_top_ids.empty:
+            mapa_prods_id = {int(r["id"]): r for _, r in df_todos_pos.iterrows()}
+            top_rows = []
+            for _, tr in df_top_ids.iterrows():
+                pid_t = int(tr["producto_id"])
+                if pid_t in mapa_prods_id:
+                    top_rows.append(mapa_prods_id[pid_t])
+            if top_rows:
+                with st.container(border=True):
+                    st.subheader("Más vendidos (1 toque)")
+                    st.caption("Toca cualquier producto para sumar +1 unidad al ticket.")
+                    for idx_row in range(0, len(top_rows), 2):
+                        c_q1, c_q2 = st.columns(2)
+                        for col_obj, r_top in zip((c_q1, c_q2), top_rows[idx_row : idx_row + 2]):
+                            nom_c = str(r_top["nombre"])
+                            nom_btn = (nom_c[:22] + "...") if len(nom_c) > 25 else nom_c
+                            with col_obj:
+                                if st.button(
+                                    f"+1 {nom_btn} · {fmt_soles(r_top['precio_venta'])}",
+                                    key=f"pos_quick_top_{int(r_top['id'])}",
+                                    use_container_width=True,
+                                ):
+                                    _agregar_a_carrito(
+                                        int(r_top["id"]),
+                                        r_top["nombre"],
+                                        str(r_top["unidad_medida"] or "Unidad"),
+                                        float(r_top["stock"]),
+                                        float(r_top["precio_venta"]),
+                                        float(r_top["precio_compra"]),
+                                        1.0,
+                                    )
+                                    st.rerun()
+
+    with col_ticket:
+        with st.container(border=True):
+            st.subheader("Ticket Actual")
+            if not st.session_state.carrito:
+                st.info("Ticket vacío. Selecciona un producto o toca uno de los más vendidos a la izquierda.")
+                return
+
+            cv = st.session_state.carrito_version
+            item_a_quitar = None
+            cambio_carrito = False
+
+            for i, item in enumerate(st.session_state.carrito):
+                unidad_txt = str(item.get("unidad", "Unidad"))
+                paso = 0.5 if _es_unidad_fraccionable(unidad_txt) else 1.0
+                c_nom, c_menos, c_cant, c_mas, c_sub, c_del = st.columns([2.6, 0.55, 0.7, 0.55, 1.15, 0.55])
+                with c_nom:
+                    st.markdown(f"**{item['nombre']}**  \n*{fmt_soles(item['precio'])} / {unidad_txt}*")
+                with c_menos:
+                    if st.button("−", key=f"pos_dec_{cv}_{i}_{item['id']}", use_container_width=True):
+                        nueva_c = float(item["cantidad"]) - paso
+                        if nueva_c <= 1e-6:
+                            item_a_quitar = i
+                        else:
+                            item["cantidad"] = round(nueva_c, 4)
+                            item["subtotal"] = float(item["cantidad"]) * float(item["precio"])
+                            cambio_carrito = True
+                with c_cant:
+                    st.markdown(f"<div style='text-align:center;padding-top:0.35rem;font-weight:700;'>{fmt_cant(item['cantidad'])}</div>", unsafe_allow_html=True)
+                with c_mas:
+                    if st.button("+", key=f"pos_inc_{cv}_{i}_{item['id']}", use_container_width=True):
+                        item["cantidad"] = round(float(item["cantidad"]) + paso, 4)
+                        item["subtotal"] = float(item["cantidad"]) * float(item["precio"])
+                        cambio_carrito = True
+                with c_sub:
+                    st.markdown(f"<div style='text-align:right;padding-top:0.35rem;font-weight:700;'>{fmt_soles(item['subtotal'])}</div>", unsafe_allow_html=True)
+                with c_del:
+                    if st.button("×", key=f"pos_del_{cv}_{i}_{item['id']}", help="Quitar del ticket", use_container_width=True):
                         item_a_quitar = i
 
-        if item_a_quitar is not None:
-            st.session_state.carrito.pop(item_a_quitar)
-            st.session_state.carrito_version += 1
-            st.rerun()
-        if cantidad_cambio:
-            st.session_state.carrito_version += 1
-            st.rerun()
+            if item_a_quitar is not None:
+                st.session_state.carrito.pop(item_a_quitar)
+                st.session_state.carrito_version += 1
+                st.rerun()
+            if cambio_carrito:
+                st.session_state.carrito_version += 1
+                st.rerun()
 
-        total_original = sum(float(it["subtotal"]) for it in st.session_state.carrito)
-        st.markdown(f"**Subtotal sin descuento:** {fmt_soles(total_original)}")
+            total_original = sum(float(it["subtotal"]) for it in st.session_state.carrito)
+            st.markdown(
+                f'<div class="nogal-ticket-box">'
+                f'<span class="nogal-ticket-lbl">Subtotal Ticket ({len(st.session_state.carrito)} ítems)</span>'
+                f'<span class="nogal-ticket-total">{fmt_soles(total_original)}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
-        st.subheader("Ajuste de Precio / Descuento")
-        total_venta = st.number_input(
-            "Total Final a Cobrar al Cliente (S/):",
-            min_value=0.0,
-            value=round(float(total_original), 2),
-            step=0.10,
-            format="%.2f",
-            key=f"pos_total_v{cv}",
-        )
+            total_venta = st.number_input(
+                "Total Final / Ajuste o Descuento (S/):",
+                min_value=0.0,
+                value=round(float(total_original), 2),
+                step=0.10,
+                format="%.2f",
+                key=f"pos_total_v{cv}",
+            )
 
-        st.subheader("Modalidad de Pago")
-        metodo_pago = st.selectbox(
-            "Forma principal / Tipo",
-            ["Efectivo", "Yape / Plin", "Mixto (Yape/Plin + Efectivo)"],
-        )
-        monto_yape = 0.0
-        monto_efectivo = 0.0
-        if metodo_pago == "Mixto (Yape/Plin + Efectivo)":
-            col_p1, col_p2 = st.columns(2)
-            with col_p1:
-                monto_yape = st.number_input(
-                    "Monto pagado con Yape/Plin (S/)",
-                    min_value=0.0,
-                    max_value=float(total_venta),
-                    value=round(float(total_venta) / 2, 2),
-                    step=0.50,
-                    format="%.2f",
-                    key=f"pos_yape_v{cv}",
-                )
-            with col_p2:
-                monto_efectivo = max(float(total_venta) - float(monto_yape), 0.0)
-                st.metric("Monto automático en Efectivo", fmt_soles(monto_efectivo))
-        elif metodo_pago == "Yape / Plin":
-            monto_yape = float(total_venta)
-        elif metodo_pago == "Efectivo":
-            monto_efectivo = float(total_venta)
+            st.markdown("**Modalidad de Pago**")
+            metodo_pago = st.radio(
+                "Modalidad de pago:",
+                ["Efectivo", "Yape / Plin", "Mixto (Yape/Plin + Efectivo)"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key=f"pos_metodo_v{cv}",
+            )
 
-        if monto_efectivo > 0:
-            col_v1, col_v2 = st.columns(2)
-            with col_v1:
-                pago_con = st.number_input(
-                    "💵 Cliente entrega en efectivo (S/):",
-                    min_value=0.0,
-                    value=0.0,
-                    step=1.0,
-                    format="%.2f",
-                    key=f"pos_pagocon_v{cv}",
-                    help="Opcional: ingresa con cuánto paga el cliente para calcular el vuelto al instante.",
-                )
-            with col_v2:
-                if pago_con > 0:
-                    if pago_con >= monto_efectivo:
-                        vuelto = pago_con - monto_efectivo
-                        st.success(f"🪙 **Vuelto a entregar: {fmt_soles(vuelto)}**")
-                    else:
-                        faltante = monto_efectivo - pago_con
-                        st.warning(f"⚠️ Faltan **{fmt_soles(faltante)}** para cubrir el efectivo.")
+            monto_yape = 0.0
+            monto_efectivo = 0.0
+            if metodo_pago == "Mixto (Yape/Plin + Efectivo)":
+                col_p1, col_p2 = st.columns(2)
+                with col_p1:
+                    monto_yape = st.number_input(
+                        "Monto Yape / Plin (S/)",
+                        min_value=0.0,
+                        max_value=float(total_venta),
+                        value=round(float(total_venta) / 2, 2),
+                        step=0.50,
+                        format="%.2f",
+                        key=f"pos_yape_v{cv}",
+                    )
+                with col_p2:
+                    monto_efectivo = max(float(total_venta) - float(monto_yape), 0.0)
+                    st.metric("Efectivo restante", fmt_soles(monto_efectivo))
+            elif metodo_pago == "Yape / Plin":
+                monto_yape = float(total_venta)
+            elif metodo_pago == "Efectivo":
+                monto_efectivo = float(total_venta)
 
-        col_btn1, col_btn2 = st.columns(2)
-        with col_btn1:
-            if st.button("✅ Confirmar y Registrar Venta (Generar Boleta)", type="primary"):
-                try:
-                    fecha_venta = obtener_hora_peru().strftime("%Y-%m-%d %H:%M:%S")
-                    with conn.session as s:
-                        if conn.engine.dialect.name != "sqlite":
-                            s.execute(text("ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada BOOLEAN DEFAULT FALSE"))
-                            s.execute(text("ALTER TABLE detalle_ventas ADD COLUMN IF NOT EXISTS precio_compra NUMERIC(15,5)"))
-
-                        res = s.execute(
-                            text(
-                                """
-                                INSERT INTO ventas (fecha_hora, total, metodo_pago, monto_yape, monto_efectivo, anulada)
-                                VALUES (:f_h, :tot, :m_p, :m_y, :m_e, FALSE)
-                                RETURNING id
-                                """
-                            ),
-                            dict(
-                                f_h=fecha_venta,
-                                tot=float(total_venta),
-                                m_p=metodo_pago,
-                                m_y=float(monto_yape),
-                                m_e=float(monto_efectivo),
-                            ),
+            if monto_efectivo > 0:
+                key_pago_con = f"pos_pagocon_v{cv}"
+                st.caption("Pago rápido con billete:")
+                b_cols = st.columns(5)
+                montos_billetes = [("Exacto", monto_efectivo), ("S/ 10", 10.0), ("S/ 20", 20.0), ("S/ 50", 50.0), ("S/ 100", 100.0)]
+                for idx_b, (lbl_b, val_b) in enumerate(montos_billetes):
+                    with b_cols[idx_b]:
+                        st.button(
+                            lbl_b,
+                            key=f"pos_bil_{cv}_{idx_b}",
+                            use_container_width=True,
+                            on_click=_set_pago_con_pos,
+                            args=(key_pago_con, val_b),
                         )
-                        venta_id = res.fetchone()[0]
-                        factor = total_venta / total_original if total_original > 0 else 1.0
-                        for item in st.session_state.carrito:
-                            subtotal_proporcional = item["subtotal"] * factor
-                            precio_unitario_proporcional = subtotal_proporcional / item["cantidad"]
-                            s.execute(
+
+                col_v1, col_v2 = st.columns(2)
+                with col_v1:
+                    pago_con = st.number_input(
+                        "Cliente entrega en efectivo (S/):",
+                        min_value=0.0,
+                        value=0.0,
+                        step=1.0,
+                        format="%.2f",
+                        key=key_pago_con,
+                    )
+                with col_v2:
+                    if pago_con > 0:
+                        if pago_con >= monto_efectivo:
+                            vuelto = pago_con - monto_efectivo
+                            st.success(f"**Vuelto: {fmt_soles(vuelto)}**")
+                        else:
+                            faltante = monto_efectivo - pago_con
+                            st.warning(f"Faltan **{fmt_soles(faltante)}** para cubrir el efectivo.")
+
+            col_btn1, col_btn2 = st.columns([2.2, 1])
+            with col_btn1:
+                if st.button("Cobrar y Registrar Venta", type="primary", use_container_width=True, key=f"pos_confirmar_{cv}"):
+                    try:
+                        fecha_venta = obtener_hora_peru().strftime("%Y-%m-%d %H:%M:%S")
+                        with conn.session as s:
+                            if conn.engine.dialect.name != "sqlite":
+                                s.execute(text("ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada BOOLEAN DEFAULT FALSE"))
+                                s.execute(text("ALTER TABLE detalle_ventas ADD COLUMN IF NOT EXISTS precio_compra NUMERIC(15,5)"))
+
+                            res = s.execute(
                                 text(
                                     """
-                                    INSERT INTO detalle_ventas (venta_id, producto_id, cantidad, precio_unitario, precio_compra, subtotal)
-                                    VALUES (:v_id, :p_id, :cant, :p_u, :p_c, :sub)
+                                    INSERT INTO ventas (fecha_hora, total, metodo_pago, monto_yape, monto_efectivo, anulada)
+                                    VALUES (:f_h, :tot, :m_p, :m_y, :m_e, FALSE)
+                                    RETURNING id
                                     """
                                 ),
                                 dict(
-                                    v_id=int(venta_id),
-                                    p_id=int(item["id"]),
-                                    cant=float(item["cantidad"]),
-                                    p_u=float(precio_unitario_proporcional),
-                                    p_c=float(item["costo"]),
-                                    sub=float(subtotal_proporcional),
+                                    f_h=fecha_venta,
+                                    tot=float(total_venta),
+                                    m_p=metodo_pago,
+                                    m_y=float(monto_yape),
+                                    m_e=float(monto_efectivo),
                                 ),
                             )
-                            s.execute(
-                                text(
-                                    """
-                                    UPDATE productos
-                                    SET stock = CASE
-                                        WHEN stock >= :cant THEN stock - :cant
-                                        ELSE 0
-                                    END
-                                    WHERE id = :p_id
-                                    """
-                                ),
-                                dict(cant=float(item["cantidad"]), p_id=int(item["id"])),
-                            )
-                        s.commit()
-                    flash_success(
-                        f"🎉 ¡Venta registrada con éxito! **N° de Boleta: #{int(venta_id):04d}** — Total: **{fmt_soles(total_venta)}** ({metodo_pago})"
-                    )
+                            venta_id = res.fetchone()[0]
+                            factor = total_venta / total_original if total_original > 0 else 1.0
+                            for item in st.session_state.carrito:
+                                subtotal_proporcional = item["subtotal"] * factor
+                                precio_unitario_proporcional = subtotal_proporcional / item["cantidad"]
+                                s.execute(
+                                    text(
+                                        """
+                                        INSERT INTO detalle_ventas (venta_id, producto_id, cantidad, precio_unitario, precio_compra, subtotal)
+                                        VALUES (:v_id, :p_id, :cant, :p_u, :p_c, :sub)
+                                        """
+                                    ),
+                                    dict(
+                                        v_id=int(venta_id),
+                                        p_id=int(item["id"]),
+                                        cant=float(item["cantidad"]),
+                                        p_u=float(precio_unitario_proporcional),
+                                        p_c=float(item["costo"]),
+                                        sub=float(subtotal_proporcional),
+                                    ),
+                                )
+                                s.execute(
+                                    text(
+                                        """
+                                        UPDATE productos
+                                        SET stock = CASE
+                                            WHEN stock >= :cant THEN stock - :cant
+                                            ELSE 0
+                                        END
+                                        WHERE id = :p_id
+                                        """
+                                    ),
+                                    dict(cant=float(item["cantidad"]), p_id=int(item["id"])),
+                                )
+                            s.commit()
+                        flash_success(
+                            f"¡Venta registrada! **N° Boleta #{int(venta_id):04d}** — Total: **{fmt_soles(total_venta)}** ({metodo_pago})"
+                        )
+                        st.session_state.carrito = []
+                        st.session_state.carrito_version += 1
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ Error al guardar la venta: {e}")
+            with col_btn2:
+                if st.button("Vaciar", use_container_width=True, key=f"pos_vaciar_{cv}"):
                     st.session_state.carrito = []
                     st.session_state.carrito_version += 1
                     st.rerun()
-                except Exception as e:
-                    st.error(f"❌ Error al guardar la venta: {e}")
-        with col_btn2:
-            if st.button("🗑️ Vaciar Carrito"):
-                st.session_state.carrito = []
-                st.session_state.carrito_version += 1
-                st.rerun()
 
 
 def vista_devoluciones(conn):
